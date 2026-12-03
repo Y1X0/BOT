@@ -344,6 +344,56 @@ async def sessiongen_cancel(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+# ── Call-inspect resolver (runs HERE, where telethon/psutil + the media worker +
+# the Telethon session all live) ────────────────────────────────────────────
+# The management bot's /call_inspect calls this; running the resolver in the
+# management bot's own container fails because the Python deps and the media
+# worker are only in THIS container.
+@routes.post("/call_inspect")
+async def call_inspect(request: web.Request) -> web.Response:
+    if not _authorized(request):
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    data = await _body(request)
+    link = str(data.get("link") or "").strip()
+    try:
+        window = float(data.get("windowSec") or 2.0)
+    except (TypeError, ValueError):
+        window = 2.0
+    window = max(0.0, min(10.0, window))
+    if not link:
+        return web.json_response({"ok": False, "error": "bad_request"}, status=400)
+
+    import os as _os
+    import sys as _sys
+
+    script = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "assistant_ip_resolver.py")
+    env = dict(_os.environ)
+    # The call's UDP socket is owned by THIS process (py-tgcalls runs in-process),
+    # so point the resolver's media-worker inspection at our own PID.
+    env.setdefault("MEDIA_WORKER_PIDS", str(_os.getpid()))
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            _sys.executable, script, link, str(window),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
+        )
+    except Exception as e:  # noqa: BLE001
+        return web.json_response({"ok": False, "error": f"spawn:{type(e).__name__}"})
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=window + 50)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+        return web.json_response({"ok": False, "error": "timeout"})
+    text = (out or b"").decode("utf-8", "replace").strip()
+    if not text:
+        errtxt = (err or b"").decode("utf-8", "replace").strip()
+        log.warning("call_inspect resolver produced no stdout (rc=%s): %s", proc.returncode, errtxt[:300])
+        return web.json_response({"ok": False, "error": "no_output", "stderr": errtxt[:400]})
+    return web.json_response({"ok": True, "stdout": text})
+
+
 @routes.post("/play")
 async def play(request: web.Request) -> web.Response:
     if not _authorized(request):

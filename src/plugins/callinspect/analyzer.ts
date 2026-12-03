@@ -6,6 +6,9 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+const STREAMER_URL = (process.env.STREAMER_URL || "").replace(/\/+$/, "");
+const STREAMER_TOKEN = process.env.STREAMER_TOKEN || "";
+
 export interface EndpointVerdict {
   USER_SUPPLIED_ENDPOINT: string;
   OBSERVED_ENDPOINT: string;
@@ -254,10 +257,52 @@ export async function runPythonEndpointAnalyzer(
   };
 }
 
+/**
+ * Run the resolver on the streamer service (where telethon/psutil, the Telethon
+ * session, and the media worker all live) instead of locally. It reuses
+ * runPythonEndpointAnalyzer's parsing/failure handling by feeding it the
+ * streamer's stdout through a shim that mimics execFile.
+ */
+export async function runStreamerEndpointAnalyzer(
+  link: string,
+  windowSec = 2.0,
+): Promise<EndpointAnalysisResult> {
+  const shim = (async (_bin: string, _args: string[], opts?: { timeout?: number }) => {
+    const c = new AbortController();
+    const t = setTimeout(() => c.abort(), opts?.timeout ?? 60000);
+    let res: Response;
+    try {
+      res = await fetch(`${STREAMER_URL}/call_inspect`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(STREAMER_TOKEN ? { "X-Token": STREAMER_TOKEN } : {}) },
+        body: JSON.stringify({ link, windowSec }),
+        signal: c.signal,
+      });
+    } catch (e) {
+      // AbortError → surface as a timeout so the caller shows the timeout note.
+      if ((e as { name?: string })?.name === "AbortError") throw { killed: true };
+      throw e;
+    } finally {
+      clearTimeout(t);
+    }
+    const body = (await res.json().catch(() => null)) as
+      | { ok?: boolean; stdout?: string; error?: string }
+      | null;
+    if (!body || body.ok !== true || typeof body.stdout !== "string") {
+      if (body?.error === "timeout") throw { code: "ETIMEDOUT" };
+      throw new Error(`streamer call_inspect failed: ${body?.error ?? "no_output"}`);
+    }
+    return { stdout: body.stdout, stderr: "" };
+  }) as unknown as typeof execFileAsync;
+
+  return runPythonEndpointAnalyzer(link, windowSec, "", "", shim);
+}
+
 export async function inspectTargetInput(
   inputText: string,
   windowSec = 2.0,
-  analyzer: (link: string, winSec: number) => Promise<EndpointAnalysisResult> = runPythonEndpointAnalyzer,
+  analyzer: (link: string, winSec: number) => Promise<EndpointAnalysisResult> = (link, winSec) =>
+    STREAMER_URL ? runStreamerEndpointAnalyzer(link, winSec) : runPythonEndpointAnalyzer(link, winSec),
 ): Promise<EndpointAnalysisResult> {
   const trimmed = (inputText || "").trim();
   const nowIso = new Date().toISOString();
