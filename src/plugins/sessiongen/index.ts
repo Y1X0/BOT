@@ -38,6 +38,7 @@ interface SgResult {
   message?: string;
   session?: string;
   name?: string;
+  var?: string; // env var the session belongs in (SESSION_STRING | TG_STRING_SESSION)
   error?: string;
 }
 
@@ -71,9 +72,10 @@ async function deliverResult(ctx: BotContext, r: SgResult | null): Promise<void>
   }
   if (r.step === 'done' && r.session) {
     if (uid) active.delete(uid);
+    const varName = r.var || 'SESSION_STRING';
     const body =
       `✅ ${esc(r.name || 'تم تسجيل الدخول')}\n\n` +
-      'انسخ السطر التالي كامل — هو قيمة <code>SESSION_STRING</code>:\n\n' +
+      `انسخ السطر التالي كامل — هو قيمة <code>${esc(varName)}</code>:\n\n` +
       `<code>${esc(r.session)}</code>\n\n` +
       '⚠️ هذا مفتاح وصول كامل لحسابك. بعد ما تنسخه أو تبعتهولي لأحدّثه، <b>احذف هالرسالة فوراً</b>.';
     await ctx.reply(body, { parse_mode: 'HTML' }).catch(() => undefined);
@@ -88,7 +90,13 @@ async function deliverResult(ctx: BotContext, r: SgResult | null): Promise<void>
 export const sessionGenPlugin: Plugin = {
   name: 'sessiongen',
   description: 'Owner-only phone-based SESSION_STRING generator (relayed to the streamer)',
-  commands: [{ command: 'gensession', description: '🔐 توليد SESSION_STRING للمساعد من التلفون (مالك)', staffOnly: true }],
+  commands: [
+    {
+      command: 'gensession',
+      description: '🔐 توليد جلسة المساعد من التلفون — /gensession (صوت) أو /gensession telethon (لفحص الكول) (مالك)',
+      staffOnly: true,
+    },
+  ],
 
   register(bot: Telegraf<BotContext>) {
     bot.command('gensession', async (ctx) => {
@@ -102,8 +110,11 @@ export const sessionGenPlugin: Plugin = {
         return;
       }
       const uid = ctx.from!.id;
+      // "/gensession telethon" → TG_STRING_SESSION (for /call_inspect); default → SESSION_STRING.
+      const arg = (ctx.message.text || '').trim().split(/\s+/)[1]?.toLowerCase() || '';
+      const kind = arg.startsWith('tele') ? 'telethon' : 'pyrogram';
       active.add(uid);
-      const r = await sg('/sessiongen/start', { uid });
+      const r = await sg('/sessiongen/start', { uid, kind });
       await deliverResult(ctx, r);
     });
 

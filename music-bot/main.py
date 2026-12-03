@@ -311,7 +311,8 @@ async def sessiongen_start(request: web.Request) -> web.Response:
         uid = 0
     if uid <= 0:
         return web.json_response({"ok": False, "error": "bad_request"}, status=400)
-    return web.json_response(await sessiongen_api.start(uid))
+    kind = str(data.get("kind") or "pyrogram")
+    return web.json_response(await sessiongen_api.start(uid, kind))
 
 
 @routes.post("/sessiongen/submit")
