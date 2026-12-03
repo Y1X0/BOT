@@ -50,7 +50,7 @@ from pyrogram.raw.functions.phone import GetGroupParticipants
 
 import config
 import queue_manager as qm
-import session_gen_bot
+import sessiongen_api
 from call_control import NoAccess, _active_call, _is_no_access, call_is_open, end_call, start_call
 from clients import assistant, calls
 from youtube import search
@@ -79,10 +79,6 @@ _DEDUP_S = 30.0
 # The assistant's own Telegram user id (set once at startup) — the management
 # bot needs it to promote the assistant to admin after it joins.
 _assistant_id = 0
-
-# Holds the owner-only session-generator bot client (session_gen_bot) once
-# started, so it is not garbage-collected while the service runs. None = off.
-_session_gen_bot = None
 
 # Bulk-import state. Conservative by design — a user account that copies too fast
 # gets banned, so: one import at a time, slow random delays, a hard per-session
@@ -299,6 +295,52 @@ async def udptest(request: web.Request) -> web.Response:
     except Exception as e:  # pragma: no cover
         return web.json_response({"ok": True, "udp": False, "error": str(e)[:120]})
     return web.json_response({"ok": True, "udp": bool(udp), "ready": _ready})
+
+
+# ── Owner-only SESSION_STRING generator (driven by the management bot) ───────
+# The management bot gates these to the owner (owner id + private chat) and the
+# shared STREAMER_TOKEN authenticates the HTTP call. Nothing sensitive is logged.
+@routes.post("/sessiongen/start")
+async def sessiongen_start(request: web.Request) -> web.Response:
+    if not _authorized(request):
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    data = await _body(request)
+    try:
+        uid = int(data.get("uid") or 0)
+    except (TypeError, ValueError):
+        uid = 0
+    if uid <= 0:
+        return web.json_response({"ok": False, "error": "bad_request"}, status=400)
+    return web.json_response(await sessiongen_api.start(uid))
+
+
+@routes.post("/sessiongen/submit")
+async def sessiongen_submit(request: web.Request) -> web.Response:
+    if not _authorized(request):
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    data = await _body(request)
+    try:
+        uid = int(data.get("uid") or 0)
+    except (TypeError, ValueError):
+        uid = 0
+    value = str(data.get("value") or "")
+    if uid <= 0:
+        return web.json_response({"ok": False, "error": "bad_request"}, status=400)
+    return web.json_response(await sessiongen_api.submit(uid, value))
+
+
+@routes.post("/sessiongen/cancel")
+async def sessiongen_cancel(request: web.Request) -> web.Response:
+    if not _authorized(request):
+        return web.json_response({"ok": False, "error": "unauthorized"}, status=401)
+    data = await _body(request)
+    try:
+        uid = int(data.get("uid") or 0)
+    except (TypeError, ValueError):
+        uid = 0
+    if uid > 0:
+        await sessiongen_api.cancel(uid)
+    return web.json_response({"ok": True})
 
 
 @routes.post("/play")
@@ -1615,18 +1657,6 @@ async def _serve() -> None:
     site = web.TCPSite(runner, "0.0.0.0", config.PORT)
     await site.start()
     log.info("HTTP control API listening on 0.0.0.0:%s", config.PORT)
-
-    # Owner-only session-string generator bot (optional; disabled unless both
-    # SESSION_GEN_BOT_TOKEN and SESSION_GEN_OWNER_ID are set). Best-effort: a
-    # failure here must never stop the streamer from serving.
-    global _session_gen_bot
-    _session_gen_bot = session_gen_bot.maybe_build()
-    if _session_gen_bot is not None:
-        try:
-            await session_gen_bot.start(_session_gen_bot)
-        except Exception as e:  # noqa: BLE001
-            log.warning("session-gen bot failed to start: %s", e)
-            _session_gen_bot = None
 
     # Wait a bit so any previous deployment fully shuts down before we connect
     # the assistant — avoids two instances briefly sharing the session on a

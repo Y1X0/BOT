@@ -41,6 +41,7 @@ import { ttsPlugin } from './tts';
 import { netdiagPlugin } from './netdiag';
 import { udpLabPlugin } from './udplab';
 import { callInspectPlugin } from './callinspect';
+import { sessionGenPlugin } from './sessiongen';
 import { vcwatchPlugin } from './vcwatch';
 import { voiceChatPlugin } from './voicechat';
 import { musicPlugin } from './music';
@@ -167,6 +168,7 @@ allPlugins.push(
   netdiagPlugin, // owner /udptest — checks if the host allows UDP (for the كول)
   udpLabPlugin, // owner educational UDP lab (/udp_lab, real STUN + loopback sim)
   callInspectPlugin, // owner /call_inspect — group-call state + assistant media endpoint
+  sessionGenPlugin, // owner /gensession — phone-based SESSION_STRING generator (via streamer)
   vcwatchPlugin, // owner /vcwatch — names suspicious accounts inside a live call (detection only)
   courseDlPlugin, // «نزّل <رابط يوتيوب>» → big-file download via assistant (before downloader)
   downloaderPlugin, // passive: auto-download known video links, calls next()

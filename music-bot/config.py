@@ -54,17 +54,6 @@ BOT_CALLBACK_URL = os.getenv("BOT_CALLBACK_URL", "")
 # is admin there and indexes it). Same id the bot uses as MUSIC_STORAGE_CHANNEL_ID.
 MUSIC_STORAGE_CHANNEL_ID = _int("MUSIC_STORAGE_CHANNEL_ID", 0)
 
-# OPTIONAL — owner-only STRING SESSION generator bot (session_gen_bot.py). Lets
-# the OWNER generate the assistant's Pyrogram SESSION_STRING from the phone, with
-# no laptop/Termux. BOTH must be set to enable it; it responds ONLY to
-# SESSION_GEN_OWNER_ID in private chat (fail-closed). This is a self-service
-# generator for your OWN account — never a collector of other people's codes.
-#   * SESSION_GEN_BOT_TOKEN: a DEDICATED bot token from @BotFather (must be a
-#     DIFFERENT bot from the management bot — two bots can't poll one token).
-#   * SESSION_GEN_OWNER_ID: your own numeric Telegram user id.
-SESSION_GEN_BOT_TOKEN = os.getenv("SESSION_GEN_BOT_TOKEN", "")
-SESSION_GEN_OWNER_ID = _int("SESSION_GEN_OWNER_ID", 0)
-
 
 def validate() -> None:
     missing = [n for n, v in {
