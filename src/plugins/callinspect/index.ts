@@ -64,7 +64,9 @@ export const callInspectPlugin: Plugin = {
       const chatId = ctx.chat.id;
 
       // Don't block the update handler: the Python run can take up to ~55s.
-      void inspectTargetInput(parsed.target, parsed.windowSec)
+      // Pass the current chat so the streamer can autojoin its call before
+      // inspecting (so the ntgcalls worker exists), then leave.
+      void inspectTargetInput(parsed.target, parsed.windowSec, undefined, ctx.chat.id)
         .then((res) =>
           ctx.telegram
             .editMessageText(chatId, sent.message_id, undefined, formatCallInspectMessage(res))

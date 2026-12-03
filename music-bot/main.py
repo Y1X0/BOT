@@ -363,6 +363,29 @@ async def call_inspect(request: web.Request) -> web.Response:
     if not link:
         return web.json_response({"ok": False, "error": "bad_request"}, status=400)
 
+    # Autojoin: if a chat_id is given and the assistant isn't already in the call,
+    # join it silently FIRST so the ntgcalls media worker (and its UDP socket)
+    # actually exists for the resolver to inspect. We leave again afterwards if we
+    # were the ones who joined. This is what makes /call_inspect + the join work
+    # as one command.
+    join_chat_id = data.get("chat_id")
+    autojoin = bool(data.get("autojoin", True)) and join_chat_id is not None
+    joined_here = False
+    join_note = "no_autojoin"
+    if autojoin:
+        try:
+            jcid = int(join_chat_id)
+            # Keep the silent stream alive a bit longer than the inspection window.
+            status = await silent_call_join(jcid, int(window) + 15)
+            join_note = status
+            if status == "joined":
+                joined_here = True
+                # Give WebRTC a moment to open the UDP socket before inspecting.
+                await asyncio.sleep(1.5)
+        except Exception as e:  # noqa: BLE001
+            join_note = f"join_failed:{type(e).__name__}"
+            log.info("call_inspect autojoin failed for %s: %s", join_chat_id, e)
+
     import os as _os
     import sys as _sys
 
@@ -372,28 +395,36 @@ async def call_inspect(request: web.Request) -> web.Response:
     # so point the resolver's media-worker inspection at our own PID.
     env.setdefault("MEDIA_WORKER_PIDS", str(_os.getpid()))
     try:
-        proc = await asyncio.create_subprocess_exec(
-            _sys.executable, script, link, str(window),
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
-        )
-    except Exception as e:  # noqa: BLE001
-        return web.json_response({"ok": False, "error": f"spawn:{type(e).__name__}"})
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=window + 50)
-    except asyncio.TimeoutError:
         try:
-            proc.kill()
-        except Exception:  # noqa: BLE001
-            pass
-        return web.json_response({"ok": False, "error": "timeout"})
-    text = (out or b"").decode("utf-8", "replace").strip()
-    if not text:
-        errtxt = (err or b"").decode("utf-8", "replace").strip()
-        # Log the tail of the traceback (where the actual exception line is), not
-        # just the head, so failures are diagnosable from the service logs.
-        log.warning("call_inspect resolver rc=%s stderr-tail: %s", proc.returncode, errtxt[-1500:])
-        return web.json_response({"ok": False, "error": "no_output", "stderr": errtxt[-800:]})
-    return web.json_response({"ok": True, "stdout": text})
+            proc = await asyncio.create_subprocess_exec(
+                _sys.executable, script, link, str(window),
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
+            )
+        except Exception as e:  # noqa: BLE001
+            return web.json_response({"ok": False, "error": f"spawn:{type(e).__name__}", "join": join_note})
+        try:
+            out, err = await asyncio.wait_for(proc.communicate(), timeout=window + 50)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+            return web.json_response({"ok": False, "error": "timeout", "join": join_note})
+        text = (out or b"").decode("utf-8", "replace").strip()
+        if not text:
+            errtxt = (err or b"").decode("utf-8", "replace").strip()
+            # Log the tail of the traceback (where the actual exception line is), not
+            # just the head, so failures are diagnosable from the service logs.
+            log.warning("call_inspect resolver rc=%s stderr-tail: %s", proc.returncode, errtxt[-1500:])
+            return web.json_response({"ok": False, "error": "no_output", "stderr": errtxt[-800:], "join": join_note})
+        return web.json_response({"ok": True, "stdout": text, "join": join_note})
+    finally:
+        # If WE joined for this inspection, leave again — don't linger in the call.
+        if joined_here:
+            try:
+                await calls.leave_call(int(join_chat_id))
+            except Exception as e:  # noqa: BLE001
+                log.info("call_inspect auto-leave failed for %s: %s", join_chat_id, e)
 
 
 @routes.post("/play")
@@ -1724,8 +1755,34 @@ def _ensure_silence(duration: int) -> bool:
         return False
 
 
-@assistant.on_message(filters.command("vcjoin") & filters.group)
-async def vcjoin_handler(_, message) -> None:
+async def silent_call_join(chat_id: int, duration: int) -> str:
+    """Join the active group call silently via PyTgCalls, for at most `duration`s.
+
+    Shared by /calljoin and /call_inspect's autojoin. Returns a status string:
+      "already"  → the assistant is already in this call (no action)
+      "too_fast" → anti-flood cooldown still active
+      "joined"   → joined now (caller may later leave, or let it auto-expire)
+    Raises on a real join failure (closed call, missing rights, …)."""
+    if await _has_live_call(chat_id):
+        return "already"
+
+    global _last_join
+    now = time.monotonic()
+    if now - _last_join < _JOIN_COOLDOWN:
+        return "too_fast"
+
+    if not _ensure_silence(duration):
+        raise RuntimeError("silence_gen_failed")
+
+    await calls.play(chat_id, _audio(_VC_SILENCE))
+    _last_join = time.monotonic()
+    return "joined"
+
+
+@assistant.on_message(filters.command("calljoin") & filters.group)
+async def calljoin_handler(_, message) -> None:
+    # NOTE: named /calljoin (join the voice CALL), distinct from the management
+    # bot's /vcjoin (join the GROUP via invite link) — different action, no clash.
     chat_id = message.chat.id
     uid = message.from_user.id if message.from_user else 0
     # Admins only — same gate as /call_lab, so random members can't make the
@@ -1742,26 +1799,8 @@ async def vcjoin_handler(_, message) -> None:
     duration = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 60
     duration = max(5, min(300, duration))
 
-    # Already in this call? Don't rejoin (and don't interrupt any live music).
-    if await _has_live_call(chat_id):
-        await message.reply_text("ℹ️ المساعد أصلاً داخل مكالمة هذا القروب.")
-        return
-
-    # Anti-flood: joining calls fast with a user account risks a Telegram ban.
-    global _last_join
-    now = time.monotonic()
-    if now - _last_join < _JOIN_COOLDOWN:
-        wait = int(_JOIN_COOLDOWN - (now - _last_join))
-        await message.reply_text(f"⏳ انتظر {wait}s قبل محاولة انضمام جديدة (حماية من الحظر).")
-        return
-
-    if not _ensure_silence(duration):
-        await message.reply_text("❌ تعذّر تجهيز ملف الصوت الصامت (ffmpeg).")
-        return
-
     try:
-        await calls.play(chat_id, _audio(_VC_SILENCE))
-        _last_join = time.monotonic()
+        result = await silent_call_join(chat_id, duration)
     except Exception as e:  # noqa: BLE001
         await message.reply_text(
             "❌ تعذّر الانضمام — تأكد أن المكالمة <b>مفتوحة</b> (شغّلها عبر /vcstart):\n"
@@ -1770,11 +1809,17 @@ async def vcjoin_handler(_, message) -> None:
         )
         return
 
-    await message.reply_text(
-        f"✅ انضم المساعد للمكالمة بصمت لمدة <code>{duration}s</code> ثم يخرج تلقائياً.\n"
-        "الآن تقدر تشغّل <code>/call_inspect</code> من بوت الإدارة والمحرّك شغّال.",
-        parse_mode=ParseMode.HTML,
-    )
+    if result == "already":
+        await message.reply_text("ℹ️ المساعد أصلاً داخل مكالمة هذا القروب.")
+    elif result == "too_fast":
+        wait = int(_JOIN_COOLDOWN - (time.monotonic() - _last_join))
+        await message.reply_text(f"⏳ انتظر {max(wait, 1)}s قبل محاولة انضمام جديدة (حماية من الحظر).")
+    else:
+        await message.reply_text(
+            f"✅ انضم المساعد للمكالمة بصمت لمدة <code>{duration}s</code> ثم يخرج تلقائياً.\n"
+            "الآن شغّل <code>/call_inspect</code> من بوت الإدارة والمحرّك شغّال.",
+            parse_mode=ParseMode.HTML,
+        )
 
 
 async def _serve() -> None:

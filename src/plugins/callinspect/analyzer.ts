@@ -266,6 +266,7 @@ export async function runPythonEndpointAnalyzer(
 export async function runStreamerEndpointAnalyzer(
   link: string,
   windowSec = 2.0,
+  chatId?: number | string,
 ): Promise<EndpointAnalysisResult> {
   const shim = (async (_bin: string, _args: string[], opts?: { timeout?: number }) => {
     const c = new AbortController();
@@ -275,7 +276,11 @@ export async function runStreamerEndpointAnalyzer(
       res = await fetch(`${STREAMER_URL}/call_inspect`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(STREAMER_TOKEN ? { "X-Token": STREAMER_TOKEN } : {}) },
-        body: JSON.stringify({ link, windowSec }),
+        body: JSON.stringify(
+          chatId !== undefined && chatId !== null
+            ? { link, windowSec, chat_id: chatId, autojoin: true }
+            : { link, windowSec },
+        ),
         signal: c.signal,
       });
     } catch (e) {
@@ -301,9 +306,15 @@ export async function runStreamerEndpointAnalyzer(
 export async function inspectTargetInput(
   inputText: string,
   windowSec = 2.0,
-  analyzer: (link: string, winSec: number) => Promise<EndpointAnalysisResult> = (link, winSec) =>
-    STREAMER_URL ? runStreamerEndpointAnalyzer(link, winSec) : runPythonEndpointAnalyzer(link, winSec),
+  analyzer?: (link: string, winSec: number) => Promise<EndpointAnalysisResult>,
+  chatId?: number | string,
 ): Promise<EndpointAnalysisResult> {
+  const run =
+    analyzer ??
+    ((link: string, winSec: number) =>
+      STREAMER_URL
+        ? runStreamerEndpointAnalyzer(link, winSec, chatId)
+        : runPythonEndpointAnalyzer(link, winSec));
   const trimmed = (inputText || "").trim();
   const nowIso = new Date().toISOString();
 
@@ -394,7 +405,7 @@ export async function inspectTargetInput(
     };
   }
 
-  return analyzer(linkMatch[0], windowSec);
+  return run(linkMatch[0], windowSec);
 }
 
 export function formatCallInspectMessage(res: EndpointAnalysisResult): string {
