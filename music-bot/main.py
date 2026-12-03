@@ -1694,6 +1694,89 @@ async def call_lab_handler(_, message) -> None:
     )
 
 
+# --- /vcjoin : fast, silent join of an active group call (admins only) --------
+# The CORRECT way to "join a call" in this stack: PyTgCalls (calls.play), which
+# generates the real WebRTC params and spawns the ntgcalls media worker — the
+# same worker whose UDP sockets /call_inspect inspects. A raw MTProto
+# JoinGroupCall with empty params does NOT carry media and spawns no worker, so
+# it is useless here and clashes with the Pyrogram+PyTgCalls session.
+#
+# It streams SILENCE (not an audible tone), so a real group hears nothing, then
+# leaves automatically when the silence ends (stream_end → leave_call, since the
+# queue is empty). Bounded duration keeps a user account from lingering in calls,
+# which is what gets accounts flagged.
+_VC_SILENCE = "/tmp/vc_silence.ogg"
+
+
+def _ensure_silence(duration: int) -> bool:
+    """Generate a tiny silent Opus file of the given length (regenerated per call
+    so the duration is exact). Opus keeps silence to a few KB regardless of length."""
+    try:
+        import subprocess
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+             "-t", str(int(duration)), "-c:a", "libopus", "-b:a", "8k", _VC_SILENCE],
+            check=True, capture_output=True, timeout=30,
+        )
+        return os.path.exists(_VC_SILENCE)
+    except Exception as e:  # noqa: BLE001
+        log.warning("vcjoin silence generation failed: %s", e)
+        return False
+
+
+@assistant.on_message(filters.command("vcjoin") & filters.group)
+async def vcjoin_handler(_, message) -> None:
+    chat_id = message.chat.id
+    uid = message.from_user.id if message.from_user else 0
+    # Admins only — same gate as /call_lab, so random members can't make the
+    # assistant hop into calls.
+    try:
+        from pyrogram.enums import ChatMemberStatus
+        m = await assistant.get_chat_member(chat_id, uid)
+        if m.status not in (ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR):
+            return
+    except Exception:  # noqa: BLE001
+        return
+
+    parts = (message.text or "").split()
+    duration = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 60
+    duration = max(5, min(300, duration))
+
+    # Already in this call? Don't rejoin (and don't interrupt any live music).
+    if await _has_live_call(chat_id):
+        await message.reply_text("ℹ️ المساعد أصلاً داخل مكالمة هذا القروب.")
+        return
+
+    # Anti-flood: joining calls fast with a user account risks a Telegram ban.
+    global _last_join
+    now = time.monotonic()
+    if now - _last_join < _JOIN_COOLDOWN:
+        wait = int(_JOIN_COOLDOWN - (now - _last_join))
+        await message.reply_text(f"⏳ انتظر {wait}s قبل محاولة انضمام جديدة (حماية من الحظر).")
+        return
+
+    if not _ensure_silence(duration):
+        await message.reply_text("❌ تعذّر تجهيز ملف الصوت الصامت (ffmpeg).")
+        return
+
+    try:
+        await calls.play(chat_id, _audio(_VC_SILENCE))
+        _last_join = time.monotonic()
+    except Exception as e:  # noqa: BLE001
+        await message.reply_text(
+            "❌ تعذّر الانضمام — تأكد أن المكالمة <b>مفتوحة</b> (شغّلها عبر /vcstart):\n"
+            f"<code>{type(e).__name__}: {e}</code>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    await message.reply_text(
+        f"✅ انضم المساعد للمكالمة بصمت لمدة <code>{duration}s</code> ثم يخرج تلقائياً.\n"
+        "الآن تقدر تشغّل <code>/call_inspect</code> من بوت الإدارة والمحرّك شغّال.",
+        parse_mode=ParseMode.HTML,
+    )
+
+
 async def _serve() -> None:
     # WebRTC needs outbound UDP; log at boot so any host's logs reveal instantly
     # whether it will work here.
