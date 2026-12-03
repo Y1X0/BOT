@@ -389,8 +389,10 @@ async def call_inspect(request: web.Request) -> web.Response:
     text = (out or b"").decode("utf-8", "replace").strip()
     if not text:
         errtxt = (err or b"").decode("utf-8", "replace").strip()
-        log.warning("call_inspect resolver produced no stdout (rc=%s): %s", proc.returncode, errtxt[:300])
-        return web.json_response({"ok": False, "error": "no_output", "stderr": errtxt[:400]})
+        # Log the tail of the traceback (where the actual exception line is), not
+        # just the head, so failures are diagnosable from the service logs.
+        log.warning("call_inspect resolver rc=%s stderr-tail: %s", proc.returncode, errtxt[-1500:])
+        return web.json_response({"ok": False, "error": "no_output", "stderr": errtxt[-800:]})
     return web.json_response({"ok": True, "stdout": text})
 
 
