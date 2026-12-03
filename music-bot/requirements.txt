@@ -16,3 +16,6 @@ yt-dlp @ https://github.com/yt-dlp/yt-dlp/archive/refs/heads/master.tar.gz
 yt-dlp-ejs
 python-dotenv==1.0.1
 aiohttp==3.10.11
+# /call_inspect (assistant_ip_resolver.py): MTProto group-call check + local socket inspection
+telethon>=1.36
+psutil>=5.9
