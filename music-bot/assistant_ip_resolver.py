@@ -320,7 +320,11 @@ async def layer1_mtproto_discovery(
                 "note": "المكالمة الجماعية منتهية (GroupCallDiscarded) وليست نشطة",
             }
 
-        if not isinstance(call_obj, GroupCall):
+        # full_chat.call is an InputGroupCall (id + access_hash) — exactly what
+        # GetGroupCallRequest needs. (It is NOT a full GroupCall; requiring that
+        # here made every live call read as "not active".) Only bail when the
+        # object can't be used for the detailed lookup; otherwise fall through.
+        if not (hasattr(call_obj, "id") and hasattr(call_obj, "access_hash")):
             return {
                 "timestamp": ts,
                 "classification": "NOT_VERIFIED",
@@ -330,7 +334,7 @@ async def layer1_mtproto_discovery(
                 "call_active": False,
                 "call_state": type(call_obj).__name__.upper(),
                 "call_id": getattr(call_obj, "id", None),
-                "note": "نوع كائن المكالمة غير مؤكد كجلسة نشطة",
+                "note": "كائن المكالمة لا يحمل id/access_hash للتحقق التفصيلي",
             }
 
         # التحقق التفصيلي عبر GetGroupCallRequest شرط لتأكيد حالة المكالمة النشطة
