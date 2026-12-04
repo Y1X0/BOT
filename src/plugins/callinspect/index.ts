@@ -10,7 +10,42 @@ import {
   inspectTargetInput,
   isValidWindowSec,
 } from './analyzer';
-import { runGithubCapture } from './ghCapture';
+import { runGithubCapture, type CaptureResult } from './ghCapture';
+
+function formatCaptureMessage(target: string, cap: CaptureResult): string {
+  const lines = [`[ /call_inspect — ${target} ]`, ''];
+  if (cap.status === 'done' && cap.CALL_MEDIA_IP && cap.CALL_MEDIA_IP !== 'NOT_AVAILABLE') {
+    lines.push(
+      'حالة المكالمة : نشطة ✅ (المساعد انضم والتقط وسائط)',
+      '',
+      '[ عنوان مسار الصوت ]',
+      `• CALL_MEDIA_IP : ${cap.CALL_MEDIA_IP}`,
+      `• النوع         : ${cap.endpoint_kind ?? 'TELEGRAM_MEDIA_SERVER'} — سيرفر تيليجرام، ليس عنوان أي مشارك`,
+      `• نطاق تيليجرام : ${cap.telegram_cidr ?? 'NOT_AVAILABLE'}`,
+      `• حزم ملتقطة    : ${cap.packets_matched ?? 0}`,
+    );
+  } else if (cap.status === 'done') {
+    lines.push(
+      'حالة المكالمة : لم تُرصد وسائط',
+      '• CALL_MEDIA_IP : NOT_AVAILABLE',
+      `• ${cap.note ?? 'تأكد أن الكول مفتوح والمساعد عضو بالقروب'}`,
+    );
+  } else {
+    const why =
+      cap.status === 'not_configured'
+        ? 'GH_TOKEN غير مضبوط'
+        : cap.status === 'timeout'
+          ? 'انتهت المهلة بانتظار Actions'
+          : cap.status === 'dispatch_failed'
+            ? `فشل تشغيل Actions${cap.error ? ` (${cap.error})` : ''}`
+            : cap.status === 'no_artifact'
+              ? 'انتهى التشغيل بدون نتيجة'
+              : `خطأ${cap.error ? ` (${cap.error})` : ''}`;
+    lines.push(`⚠️ تعذّر الالتقاط: ${why}`);
+    if (cap.runUrl) lines.push(`السجل: ${cap.runUrl}`);
+  }
+  return lines.join('\n');
+}
 
 const log = createLogger('plugin:callinspect');
 const owner = (ctx: BotContext): boolean => !!ctx.from && isBotOwner(ctx.from.id);
@@ -70,47 +105,32 @@ export const callInspectPlugin: Plugin = {
       const edit = (text: string) =>
         ctx.telegram.editMessageText(chatId, sent.message_id, undefined, text).catch(() => undefined);
 
+      const captureOn = process.env.CAPTURE_ENABLED === 'true' && Boolean(process.env.GH_TOKEN);
+
       void (async () => {
-        let baseText = '⚠️ تعذّر تنفيذ الفحص.';
+        // When capture is ON, the capture session (SESSION_STRING1) joins the
+        // call and measures everything, so the Render stage must NOT also join
+        // the same call with the same account (that collides). So: capture-only.
+        if (captureOn) {
+          await edit(
+            `[ /call_inspect — ${parsed.target} ]\n⏳ المساعد بينضم للكول ويلتقط العنوان عبر GitHub Actions… (2–3 دقائق)`,
+          );
+          const cap = await runGithubCapture(parsed.target, parsed.windowSec);
+          await edit(formatCaptureMessage(parsed.target, cap));
+          return;
+        }
+
+        // Capture off → Render-only (call state + local media), with autojoin.
         try {
           const res = await inspectTargetInput(parsed.target, parsed.windowSec, undefined, ctx.chat!.id);
-          baseText = formatCallInspectMessage(res);
+          await edit(
+            `${formatCallInspectMessage(res)}\n\n[ العنوان البعيد ]\n` +
+              '• الالتقاط التلقائي متوقف (CAPTURE_ENABLED=true + GH_TOKEN لتفعيله).',
+          );
         } catch (err) {
           log.error({ err }, 'call_inspect render stage failed');
-          await edit(baseText);
-          return;
+          await edit('⚠️ تعذّر تنفيذ الفحص.');
         }
-
-        // Remote capture is OFF unless explicitly enabled, because it joins the
-        // call from GitHub Actions using a Telegram session. If that session is
-        // the SAME account as the live streamer, Telegram invalidates it
-        // (AUTH_KEY_DUPLICATED) — it must be a SEPARATE dedicated account.
-        // Enable only after setting that up: CAPTURE_ENABLED=true + GH_TOKEN +
-        // a distinct Actions SESSION_STRING secret.
-        if (process.env.CAPTURE_ENABLED !== 'true' || !process.env.GH_TOKEN) {
-          await edit(
-            `${baseText}\n\n[ العنوان البعيد ]\n` +
-              '• الالتقاط التلقائي متوقف. يحتاج حساب تيليجرام مخصّص (غير حساب البث)\n' +
-              '  ثم CAPTURE_ENABLED=true و GH_TOKEN. والنتيجة تبقى عنوان سيرفر تيليجرام.',
-          );
-          return;
-        }
-
-        await edit(`${baseText}\n\n[ العنوان البعيد ]\n⏳ جاري الالتقاط عبر GitHub Actions… (قد ياخد 2–3 دقائق)`);
-
-        const cap = await runGithubCapture(parsed.target, parsed.windowSec);
-        let tail: string;
-        if (cap.status === 'done' && cap.CALL_MEDIA_IP && cap.CALL_MEDIA_IP !== 'NOT_AVAILABLE') {
-          tail =
-            `• CALL_MEDIA_IP : ${cap.CALL_MEDIA_IP}\n` +
-            `• النوع         : ${cap.endpoint_kind ?? 'TELEGRAM_MEDIA_SERVER'} (سيرفر تيليجرام، ليس مشاركاً)\n` +
-            `• حزم ملتقطة    : ${cap.packets_matched ?? 0}`;
-        } else if (cap.status === 'done') {
-          tail = `• CALL_MEDIA_IP : NOT_AVAILABLE\n• ${cap.note ?? 'لم يُلتقط عنوان خلال النافذة'}`;
-        } else {
-          tail = `• تعذّر الالتقاط (${cap.status})${cap.note ? ` — ${cap.note}` : ''}`;
-        }
-        await edit(`${baseText}\n\n[ العنوان البعيد — Actions ]\n${tail}`);
       })();
     });
   },

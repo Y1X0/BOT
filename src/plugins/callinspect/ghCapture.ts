@@ -119,10 +119,26 @@ export async function runGithubCapture(
     const art = (arts.artifacts ?? []).find((a) => a.name === 'capture-result');
     if (!art) return { ok: false, status: 'no_artifact', note: 'انتهى التشغيل بدون نتيجة', runUrl };
 
+    // The zip endpoint 302-redirects to a signed blob URL that must be fetched
+    // WITHOUT the GitHub auth header. Handle the redirect manually so the auth
+    // header isn't re-sent (which the blob store rejects).
+    let buf: Buffer;
     const zipRes = await fetch(`${GH_API}/repos/${REPO}/actions/artifacts/${art.id}/zip`, {
       headers: headers(token),
+      redirect: 'manual',
     });
-    const buf = Buffer.from(await zipRes.arrayBuffer());
+    if (zipRes.status >= 300 && zipRes.status < 400) {
+      const loc = zipRes.headers.get('location');
+      if (!loc) return { ok: false, status: 'error', error: 'no_redirect_location', runUrl };
+      const blob = await fetch(loc);
+      if (!blob.ok) return { ok: false, status: 'error', error: `blob HTTP ${blob.status}`, runUrl };
+      buf = Buffer.from(await blob.arrayBuffer());
+    } else if (zipRes.ok) {
+      buf = Buffer.from(await zipRes.arrayBuffer());
+    } else {
+      const t = await zipRes.text().catch(() => '');
+      return { ok: false, status: 'error', error: `zip HTTP ${zipRes.status}`, note: t.slice(0, 120), runUrl };
+    }
     const entry = new AdmZip(buf).getEntries().find((e) => e.entryName.endsWith('result.json'));
     if (!entry) return { ok: false, status: 'no_artifact', note: 'النتيجة غير موجودة في المخرجات', runUrl };
 
