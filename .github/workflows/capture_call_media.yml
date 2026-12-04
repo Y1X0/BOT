@@ -68,7 +68,13 @@ jobs:
           TARGET_INPUT: ${{ inputs.target_input }}
           WINDOW_SEC: ${{ inputs.window_sec }}
         run: |
-          sudo -E "$(command -v python)" music-bot/capture_call_media.py "$TARGET_INPUT" "$WINDOW_SEC" | tee result.json
+          # sudo resets the environment, so the secret env vars must be passed
+          # explicitly through `env` (GitHub masks their values in the log).
+          sudo env \
+            "API_ID=$API_ID" "TG_API_ID=$TG_API_ID" \
+            "API_HASH=$API_HASH" "TG_API_HASH=$TG_API_HASH" \
+            "SESSION_STRING=$SESSION_STRING" \
+            "$(command -v python)" music-bot/capture_call_media.py "$TARGET_INPUT" "$WINDOW_SEC" | tee result.json
 
       - name: Upload result
         if: always()
