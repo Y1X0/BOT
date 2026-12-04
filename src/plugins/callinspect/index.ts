@@ -81,9 +81,18 @@ export const callInspectPlugin: Plugin = {
           return;
         }
 
-        // If no GitHub token is configured, just show the Render result + a hint.
-        if (!process.env.GH_TOKEN) {
-          await edit(`${baseText}\n\n[ العنوان البعيد ]\n• يحتاج ضبط GH_TOKEN لتشغيل الالتقاط تلقائياً عبر Actions.`);
+        // Remote capture is OFF unless explicitly enabled, because it joins the
+        // call from GitHub Actions using a Telegram session. If that session is
+        // the SAME account as the live streamer, Telegram invalidates it
+        // (AUTH_KEY_DUPLICATED) — it must be a SEPARATE dedicated account.
+        // Enable only after setting that up: CAPTURE_ENABLED=true + GH_TOKEN +
+        // a distinct Actions SESSION_STRING secret.
+        if (process.env.CAPTURE_ENABLED !== 'true' || !process.env.GH_TOKEN) {
+          await edit(
+            `${baseText}\n\n[ العنوان البعيد ]\n` +
+              '• الالتقاط التلقائي متوقف. يحتاج حساب تيليجرام مخصّص (غير حساب البث)\n' +
+              '  ثم CAPTURE_ENABLED=true و GH_TOKEN. والنتيجة تبقى عنوان سيرفر تيليجرام.',
+          );
           return;
         }
 
