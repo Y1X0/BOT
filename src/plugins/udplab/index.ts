@@ -155,7 +155,7 @@ function renderCaptureSection(cap: CaptureResult): string {
  *  or the real network, so nothing reads as fabricated. */
 
 // Sends real UDP datagrams to verified call media endpoint (when CALL_MEDIA_IP is present)
-// and records honest socket send/reply/RTT telemetry without fake_loss stubs.
+// and returns honest socket send/reply/RTT telemetry without fake_loss stubs.
 async function runLinkedFieldLossProbe(
   cap: CaptureResult,
   groupLink: string,
@@ -163,11 +163,11 @@ async function runLinkedFieldLossProbe(
   lossPct: number,
   delayMs: number,
   count: number,
-): Promise<void> {
+): Promise<Record<string, unknown> | null> {
   const ipCandidate = cap.CALL_MEDIA_IP && cap.CALL_MEDIA_IP !== NOT_AVAILABLE ? cap.CALL_MEDIA_IP.trim() : '';
   if (!ipCandidate) {
     log.info({ groupLink, reason: 'NO_VERIFIED_TARGET_IP_FROM_CALL' }, 'linked loss step skipped (NOT_AVAILABLE)');
-    return;
+    return null;
   }
 
   const pipelineScript = path.resolve(process.cwd(), 'music-bot', 'udp_full_pipeline.py');
@@ -182,7 +182,7 @@ async function runLinkedFieldLossProbe(
     'print(json.dumps(res["step_2_linked_loss"]))',
   ].join('\n');
 
-  await new Promise<void>((resolve) => {
+  return await new Promise<Record<string, unknown> | null>((resolve) => {
     const child = execFile(
       pythonBin,
       ['-c', pyCode, pipelineScript, groupLink, String(windowSec), String(lossPct), String(delayMs), String(count)],
@@ -193,16 +193,24 @@ async function runLinkedFieldLossProbe(
       (err, stdout) => {
         if (err) {
           log.warn({ err, groupLink }, 'linked udp probe returned non-zero');
-        } else {
-          log.info({ groupLink, linkedUdpProbe: stdout.trim() }, 'real udp datagram probe executed against verified target');
+          resolve(null);
+          return;
         }
-        resolve();
+        try {
+          const parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+          log.info({ groupLink, linkedUdpProbe: parsed }, 'real udp datagram probe executed against verified target');
+          resolve(parsed);
+        } catch {
+          log.info({ groupLink, linkedUdpProbe: stdout.trim() }, 'real udp datagram probe executed against verified target');
+          resolve(null);
+        }
       },
     );
     child.unref?.();
   });
 }
-function renderFieldTest(cap: CaptureResult, real: RealUdpResult): string {
+function renderFieldTest(cap: CaptureResult, real: RealUdpResult, linkedProbe?: Record<string, unknown> | null): string {
+  const probeLine = linkedProbe && typeof linkedProbe.sent_packets === 'number' ? `<b>مسبار UDP للهدف المثبت:</b> مرسلة ${linkedProbe.sent_packets} · ردود ${linkedProbe.replies_received ?? 0} (${linkedProbe.elapsed_ms ?? 0} ms)` : `<b>مسبار UDP للهدف المثبت:</b> <code>${NOT_AVAILABLE}</code>`;
   const realRtt = real.rtt === NOT_AVAILABLE ? NOT_AVAILABLE : `${real.rtt.min} / ${real.rtt.avg} / ${real.rtt.max} ms`;
   return (
     '🧪📡 <b>تقرير ميداني — كولك الحقيقي</b>\n' +
@@ -210,6 +218,7 @@ function renderFieldTest(cap: CaptureResult, real: RealUdpResult): string {
     '① <b>الكول الحقيقي (انضمام + التقاط مباشر)</b>\n' +
     renderCaptureSection(cap) +
     '\n┈┈┈┈┈┈┈┈┈┈\n\n' +
+    ${probeLine}\n +
     '② <b>اختبار UDP حقيقي (STUN عبر الشبكة)</b>\n' +
     `<b>النتيجة:</b> ${vIcon(real.verdict)}\n` +
     `<b>الهدف:</b> <code>${esc(real.target)}</code>\n` +
@@ -247,6 +256,7 @@ function renderFull(sim: NetSimResult, real: RealUdpResult, call: { online: bool
     `<b>Jitter (StdDev / RFC3550):</b> ${na(sim.jitterStdMs, ' ms')} / ${na(sim.jitterRfcMs, ' ms')}\n` +
     `<b>المدة:</b> ${sim.durationMs} ms\n` +
     '┈┈┈┈┈┈┈┈┈┈\n\n' +
+    ${probeLine}\n +
     '② <b>اختبار UDP حقيقي (STUN عبر الشبكة)</b>\n' +
     `<b>النتيجة:</b> ${vIcon(real.verdict)}\n` +
     `<b>الهدف:</b> <code>${esc(real.target)}</code>\n` +
@@ -480,10 +490,10 @@ export const udpLabPlugin: Plugin = {
               ? await runCaptureViaCallback(a.groupLink, windowSec, botUrl)
               : await runGithubCapture(a.groupLink, windowSec);
             await edit('⏳ <b>تقرير ميداني</b> — المرحلة 2/2: اختبار UDP حقيقي (STUN)…');
-            await runLinkedFieldLossProbe(cap, a.groupLink, windowSec, opts.lossPct, opts.jitterMs, opts.packets);
+            const linkedProbe = await runLinkedFieldLossProbe(cap, a.groupLink, windowSec, opts.lossPct, opts.jitterMs, opts.packets);
             const real = await runRealUdpTest();
             await ctx.telegram
-              .editMessageText(chatId, sent.message_id, undefined, renderFieldTest(cap, real), {
+              .editMessageText(chatId, sent.message_id, undefined, renderFieldTest(cap, real, linkedProbe), {
                 parse_mode: 'HTML',
                 ...panelKeyboard(),
               })
