@@ -28,7 +28,7 @@ import sys
 import statistics
 from collections import Counter
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 
 def _utc_now_iso() -> str:
