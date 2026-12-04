@@ -22,7 +22,18 @@ export interface CaptureResult {
   error?: string;
   note?: string;
   runUrl?: string;
+  // Real measurements of the received media stream (capture account ← TG server).
+  incoming_packets?: number;
+  incoming_bitrate_kbps?: number | string;
+  incoming_jitter_ms?: number | string;
+  incoming_pps?: number | string;
   status: 'done' | 'not_configured' | 'dispatch_failed' | 'timeout' | 'no_artifact' | 'error';
+}
+
+function pickNum(v: unknown): number | string | undefined {
+  if (typeof v === 'number') return v;
+  if (v === 'NOT_AVAILABLE') return 'NOT_AVAILABLE';
+  return undefined;
 }
 
 // --- Callback delivery (preferred): Actions POSTs the result straight to the
@@ -44,6 +55,10 @@ function parseCaptureRaw(raw: Record<string, unknown>): CaptureResult {
     telegram_cidr: typeof raw.telegram_cidr === 'string' ? raw.telegram_cidr : undefined,
     error: typeof raw.error === 'string' ? raw.error : undefined,
     note: typeof raw.note === 'string' ? raw.note : undefined,
+    incoming_packets: typeof raw.incoming_packets === 'number' ? raw.incoming_packets : undefined,
+    incoming_bitrate_kbps: pickNum(raw.incoming_bitrate_kbps),
+    incoming_jitter_ms: pickNum(raw.incoming_jitter_ms),
+    incoming_pps: pickNum(raw.incoming_pps),
   };
 }
 
@@ -238,17 +253,7 @@ export async function runGithubCapture(
     if (!entry) return { ok: false, status: 'no_artifact', note: 'النتيجة غير موجودة في المخرجات', runUrl };
 
     const parsed = JSON.parse(entry.getData().toString('utf-8')) as Record<string, unknown>;
-    return {
-      ok: parsed.ok === true,
-      status: 'done',
-      CALL_MEDIA_IP: typeof parsed.CALL_MEDIA_IP === 'string' ? parsed.CALL_MEDIA_IP : 'NOT_AVAILABLE',
-      endpoint_kind: typeof parsed.endpoint_kind === 'string' ? parsed.endpoint_kind : undefined,
-      packets_matched: typeof parsed.packets_matched === 'number' ? parsed.packets_matched : undefined,
-      telegram_cidr: typeof parsed.telegram_cidr === 'string' ? parsed.telegram_cidr : undefined,
-      error: typeof parsed.error === 'string' ? parsed.error : undefined,
-      note: typeof parsed.note === 'string' ? parsed.note : undefined,
-      runUrl,
-    };
+    return { ...parseCaptureRaw(parsed), runUrl };
   } catch (e) {
     return { ok: false, status: 'error', error: (e as Error).message, runUrl };
   }

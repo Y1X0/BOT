@@ -122,21 +122,19 @@ function renderNetSim(r: NetSimResult): string {
  * No audio/call quality number is ever fabricated: the media path is unmeasurable
  * from here, so it is reported as NOT_AVAILABLE, not guessed.
  */
-/** Stage ④ (optional): the real media endpoint captured from the group call via
- *  GitHub Actions. Only rendered when a group link was passed and capture ran. */
-function renderCaptureBlock(cap: CaptureResult): string {
+/** The real-call capture section (used as stage ① of the field test). */
+function renderCaptureSection(cap: CaptureResult): string {
   if (cap.status === 'done' && cap.CALL_MEDIA_IP && cap.CALL_MEDIA_IP !== NOT_AVAILABLE) {
     return (
-      '┈┈┈┈┈┈┈┈┈┈\n\n' +
-      '④ <b>التقاط مسار الصوت (كول حقيقي)</b>\n' +
       `<b>حالة المكالمة:</b> 🟢 نشطة (انضم حساب الالتقاط)\n` +
       `<b>CALL_MEDIA_IP:</b> <code>${esc(cap.CALL_MEDIA_IP)}</code>\n` +
       `<b>النوع:</b> ${esc(cap.endpoint_kind ?? 'TELEGRAM_MEDIA_SERVER')} — سيرفر تيليجرام، ليس مشاركاً\n` +
       `<b>نطاق تيليجرام:</b> <code>${esc(cap.telegram_cidr ?? NOT_AVAILABLE)}</code>\n` +
       `<b>حزم ملتقطة:</b> ${cap.packets_matched ?? 0}\n` +
-      `<b>Real Media Packet Loss:</b> <code>NOT_AVAILABLE</code>\n` +
-      `<b>SRTP Bitrate:</b> <code>NOT_AVAILABLE</code>\n` +
-      `<i>الالتقاط يرصد اتصال حساب الالتقاط بسيرفر الوسائط، لا فقد صوت المشاركين؛ ولا نستنتج جودة الصوت من عدد الحزم.</i>`
+      `<b>Bitrate وارد (مقاس):</b> ${cap.incoming_bitrate_kbps ?? NOT_AVAILABLE} kbps\n` +
+      `<b>Jitter الوصول (مقاس):</b> ${cap.incoming_jitter_ms ?? NOT_AVAILABLE} ms\n` +
+      `<b>معدّل الحزم (مقاس):</b> ${cap.incoming_pps ?? NOT_AVAILABLE} pps\n` +
+      `<b>Real Media Packet Loss:</b> <code>NOT_AVAILABLE</code> <i>(مشفّر — لا أرقام تسلسل)</i>`
     );
   }
   const why =
@@ -147,15 +145,33 @@ function renderCaptureBlock(cap: CaptureResult): string {
         : cap.status === 'timeout'
           ? 'انتهت المهلة بانتظار Actions'
           : `تعذّر الالتقاط (${cap.status}${cap.error ? `: ${esc(cap.error)}` : ''})`;
-  return '┈┈┈┈┈┈┈┈┈┈\n\n' + '④ <b>التقاط مسار الصوت (كول حقيقي)</b>\n' + `<b>CALL_MEDIA_IP:</b> <code>NOT_AVAILABLE</code> — ${why}`;
+  return `<b>الكول:</b> <code>NOT_AVAILABLE</code> — ${why}`;
 }
 
-function renderFull(
-  sim: NetSimResult,
-  real: RealUdpResult,
-  call: { online: boolean; detail: string },
-  cap?: CaptureResult,
-): string {
+/** Field test (group link given): the REAL call first, then the real STUN path.
+ *  No loopback simulation here — everything shown is measured from the live call
+ *  or the real network, so nothing reads as fabricated. */
+function renderFieldTest(cap: CaptureResult, real: RealUdpResult): string {
+  const realRtt = real.rtt === NOT_AVAILABLE ? NOT_AVAILABLE : `${real.rtt.min} / ${real.rtt.avg} / ${real.rtt.max} ms`;
+  return (
+    '🧪📡 <b>تقرير ميداني — كولك الحقيقي</b>\n' +
+    '✦ ┈┈┈┈┈┈┈┈┈┈ ✦\n\n' +
+    '① <b>الكول الحقيقي (انضمام + التقاط مباشر)</b>\n' +
+    renderCaptureSection(cap) +
+    '\n┈┈┈┈┈┈┈┈┈┈\n\n' +
+    '② <b>اختبار UDP حقيقي (STUN عبر الشبكة)</b>\n' +
+    `<b>النتيجة:</b> ${vIcon(real.verdict)}\n` +
+    `<b>الهدف:</b> <code>${esc(real.target)}</code>\n` +
+    `<b>الحزم:</b> مرسلة ${real.packetsSent} · مستقبلة ${real.packetsReceived}\n` +
+    `<b>الفقد:</b> ${na(real.lossPct, '%')}\n` +
+    `<b>RTT (min/avg/max):</b> ${realRtt}\n` +
+    `<b>Jitter:</b> ${na(real.jitterMs, ' ms')}\n` +
+    `<b>العنوان الانعكاسي:</b> <code>${esc(real.reflexiveAddress)}</code>\n\n` +
+    '⚠️ <i>كل الأرقام هنا مقاسة فعلياً: المرحلة ① من كولك (استقبال حساب الالتقاط من سيرفر الوسائط)، والمرحلة ② حزم STUN حقيقية. لا محاكاة. فقد صوت المشاركين غير قابل للقياس (مشفّر) فيبقى NOT_AVAILABLE.</i>'
+  );
+}
+
+function renderFull(sim: NetSimResult, real: RealUdpResult, call: { online: boolean; detail: string }): string {
   const realRtt = real.rtt === NOT_AVAILABLE ? NOT_AVAILABLE : `${real.rtt.min} / ${real.rtt.avg} / ${real.rtt.max} ms`;
   const delivery = sim.packetsSent > 0 ? `${Math.round((sim.packetsReceived / sim.packetsSent) * 1000) / 10}%` : NOT_AVAILABLE;
 
@@ -191,8 +207,7 @@ function renderFull(
     '┈┈┈┈┈┈┈┈┈┈\n\n' +
     '③ <b>مختبر المكالمة (Call Lab)</b>\n' +
     callBlock +
-    (cap ? '\n\n' + renderCaptureBlock(cap) : '') +
-    '\n\n⚠️ <i>المرحلة ① فقد/اهتزاز مُحقَّن برمجياً على 127.0.0.1 (لا يغادر الجهاز). المرحلة ② حزم حقيقية عبر الشبكة. المرحلتان ③ و④ لا تُختلق فيهما أرقام صوت أبداً.</i>'
+    '\n\n⚠️ <i>المرحلة ① فقد/اهتزاز مُحقَّن برمجياً على 127.0.0.1 (لا يغادر الجهاز، محاكاة مرجعية). المرحلة ② حزم حقيقية عبر الشبكة. المرحلة ③ لا تُختلق فيها أرقام صوت أبداً.</i>'
   );
 }
 
@@ -385,7 +400,6 @@ export const udpLabPlugin: Plugin = {
       // Capture stage runs only when a group link is given AND capture is enabled.
       const captureOn = Boolean(a.groupLink) && process.env.CAPTURE_ENABLED === 'true' && Boolean(process.env.GH_TOKEN);
       const windowSec = a.windowSec && a.windowSec > 0 && a.windowSec <= 30 ? a.windowSec : 8;
-      const total = captureOn ? 4 : 3;
 
       const chatId = ctx.chat.id;
       const guardKey = `${chatId}:${a.groupLink ?? 'nolink'}`;
@@ -395,9 +409,10 @@ export const udpLabPlugin: Plugin = {
       }
       fullInFlight.add(guardKey);
 
-      const sent = await ctx
-        .reply(`⏳ <b>UDP FULL</b> — المرحلة 1/${total}: محاكاة مُتحكَّم بها…`, { parse_mode: 'HTML' })
-        .catch(() => undefined);
+      const firstMsg = captureOn
+        ? '⏳ <b>تقرير ميداني</b> — المرحلة 1/2: الانضمام للكول والتقاط القياسات الحقيقية… (2–3 دقائق)'
+        : '⏳ <b>UDP FULL</b> — المرحلة 1/3: محاكاة مُتحكَّم بها…';
+      const sent = await ctx.reply(firstMsg, { parse_mode: 'HTML' }).catch(() => undefined);
       if (!sent) {
         fullInFlight.delete(guardKey);
         return;
@@ -406,27 +421,35 @@ export const udpLabPlugin: Plugin = {
         ctx.telegram.editMessageText(chatId, sent.message_id, undefined, t, { parse_mode: 'HTML' }).catch(() => undefined);
       void (async () => {
         try {
-          const sim = await runNetSim(opts);
-          await edit(`⏳ <b>UDP FULL</b> — المرحلة 2/${total}: اختبار UDP حقيقي (STUN)…`);
-          const real = await runRealUdpTest();
-          await edit(`⏳ <b>UDP FULL</b> — المرحلة 3/${total}: فحص حالة مختبر المكالمة…`);
-          const call = await checkCallLab();
-
-          let cap: CaptureResult | undefined;
           if (captureOn && a.groupLink) {
-            await edit(`⏳ <b>UDP FULL</b> — المرحلة 4/${total}: انضمام والتقاط عنوان الوسائط عبر Actions… (2–3 دقائق)`);
+            // FIELD TEST: real call first, then real STUN. No loopback simulation
+            // (so nothing in a real-call report reads as fabricated).
             const botUrl = process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || '';
-            cap = botUrl
+            const cap = botUrl
               ? await runCaptureViaCallback(a.groupLink, windowSec, botUrl)
               : await runGithubCapture(a.groupLink, windowSec);
+            await edit('⏳ <b>تقرير ميداني</b> — المرحلة 2/2: اختبار UDP حقيقي (STUN)…');
+            const real = await runRealUdpTest();
+            await ctx.telegram
+              .editMessageText(chatId, sent.message_id, undefined, renderFieldTest(cap, real), {
+                parse_mode: 'HTML',
+                ...panelKeyboard(),
+              })
+              .catch(() => undefined);
+          } else {
+            // LAB MODE (no link): controlled simulation + real STUN + call-lab.
+            const sim = await runNetSim(opts);
+            await edit('⏳ <b>UDP FULL</b> — المرحلة 2/3: اختبار UDP حقيقي (STUN)…');
+            const real = await runRealUdpTest();
+            await edit('⏳ <b>UDP FULL</b> — المرحلة 3/3: فحص حالة مختبر المكالمة…');
+            const call = await checkCallLab();
+            await ctx.telegram
+              .editMessageText(chatId, sent.message_id, undefined, renderFull(sim, real, call), {
+                parse_mode: 'HTML',
+                ...panelKeyboard(),
+              })
+              .catch(() => undefined);
           }
-
-          await ctx.telegram
-            .editMessageText(chatId, sent.message_id, undefined, renderFull(sim, real, call, cap), {
-              parse_mode: 'HTML',
-              ...panelKeyboard(),
-            })
-            .catch(() => undefined);
         } catch (err) {
           log.error({ err }, 'udp full failed');
           await edit('⚠️ تعذّر تشغيل /udp_full.');

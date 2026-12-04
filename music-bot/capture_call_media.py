@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import statistics
 from collections import Counter
 from datetime import datetime, timezone
 from typing import Optional
@@ -118,20 +119,27 @@ async def run(target: str, window: float) -> dict:
                 "note": "scapy غير متوفر — لا يمكن التقاط الحزم", "CALL_MEDIA_IP": "NOT_AVAILABLE"}
 
     dst_counter: Counter = Counter()
+    # Incoming media (packets FROM a Telegram server TO us) — these are what we
+    # actually RECEIVE, so their arrival times and sizes give REAL measurements
+    # of this call's media as seen by the capture account.
+    incoming_times: List[float] = []
+    incoming_bytes = [0]
 
     def _on_pkt(pkt) -> None:
         try:
             if UDP not in pkt:
                 return
             if IP in pkt:
-                dst = pkt[IP].dst
+                src, dst = pkt[IP].src, pkt[IP].dst
             elif IPv6 in pkt:
-                dst = pkt[IPv6].dst
+                src, dst = pkt[IPv6].src, pkt[IPv6].dst
             else:
                 return
-            cidr = _match_tg_cidr(dst)
-            if cidr:
+            if _match_tg_cidr(dst):  # outgoing → identifies the media server endpoint
                 dst_counter[(dst, int(pkt[UDP].dport))] += 1
+            if _match_tg_cidr(src):  # incoming media from the server
+                incoming_times.append(float(pkt.time))
+                incoming_bytes[0] += int(len(pkt))
         except Exception:
             pass
 
@@ -180,27 +188,58 @@ async def run(target: str, window: float) -> dict:
         except Exception:
             pass
 
-    if not dst_counter:
+    # Real measurements of the RECEIVED media stream (capture account ← TG server).
+    def _incoming_metrics() -> Dict[str, Any]:
+        n = len(incoming_times)
+        if n < 2:
+            return {"incoming_packets": n, "incoming_bitrate_kbps": "NOT_AVAILABLE",
+                    "incoming_jitter_ms": "NOT_AVAILABLE", "incoming_pps": "NOT_AVAILABLE"}
+        times = sorted(incoming_times)
+        span = max(times[-1] - times[0], 1e-6)
+        deltas = [(times[i] - times[i - 1]) * 1000.0 for i in range(1, n)]  # ms
+        try:
+            jitter = round(statistics.pstdev(deltas), 3) if len(deltas) > 1 else "NOT_AVAILABLE"
+        except Exception:
+            jitter = "NOT_AVAILABLE"
+        return {
+            "incoming_packets": n,
+            "incoming_bitrate_kbps": round((incoming_bytes[0] * 8.0) / span / 1000.0, 2),
+            "incoming_jitter_ms": jitter,
+            "incoming_pps": round(n / span, 1),
+            "measured_span_sec": round(span, 2),
+        }
+
+    metrics = _incoming_metrics()
+
+    if not dst_counter and len(incoming_times) == 0:
         return {
             "timestamp": ts, "ok": True, "chat_id": chat_id,
             "packets_matched": 0, "CALL_MEDIA_IP": "NOT_AVAILABLE",
-            "endpoint_kind": "NOT_AVAILABLE",
-            "note": "لم تُلتقط أي حزمة UDP باتجاه نطاقات تيليجرام خلال النافذة",
+            "endpoint_kind": "NOT_AVAILABLE", **metrics,
+            "note": "لم تُلتقط أي حزمة UDP على نطاقات تيليجرام خلال النافذة",
         }
 
-    (top_ip, top_port), hits = dst_counter.most_common(1)[0]
+    if dst_counter:
+        (top_ip, top_port), _ = dst_counter.most_common(1)[0]
+        endpoint = f"{top_ip}:{top_port}"
+        cidr = _match_tg_cidr(top_ip)
+    else:
+        endpoint, cidr = "NOT_AVAILABLE", "NOT_AVAILABLE"
+
     return {
         "timestamp": ts, "ok": True, "chat_id": chat_id,
-        "packets_matched": int(sum(dst_counter.values())),
-        "CALL_MEDIA_IP": f"{top_ip}:{top_port}",
-        "endpoint_kind": "TELEGRAM_MEDIA_SERVER",  # SFU — not a participant
-        "telegram_cidr": _match_tg_cidr(top_ip),
-        "hits_on_top": int(hits),
-        "all_endpoints": [
-            {"endpoint": f"{ip}:{port}", "packets": int(n)}
-            for (ip, port), n in dst_counter.most_common(5)
-        ],
-        "note": "عنوان سيرفر وسائط تيليجرام (SFU) أثناء مكالمة نشطة — ليس عنوان أي مشارك",
+        "packets_matched": int(sum(dst_counter.values())) + len(incoming_times),
+        "CALL_MEDIA_IP": endpoint,
+        "endpoint_kind": "TELEGRAM_MEDIA_SERVER" if endpoint != "NOT_AVAILABLE" else "NOT_AVAILABLE",
+        "telegram_cidr": cidr,
+        **metrics,
+        # Honest: real per-participant audio loss is NOT measurable (encrypted
+        # transport, no readable sequence numbers) — never fabricated.
+        "real_media_packet_loss": "NOT_AVAILABLE",
+        "note": (
+            "قياسات حقيقية من كولك (استقبال حساب الالتقاط من سيرفر تيليجرام). "
+            "العنوان سيرفر SFU وليس مشاركاً؛ فقد صوت المشاركين غير قابل للقياس (مشفّر)."
+        ),
     }
 
 

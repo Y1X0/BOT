@@ -23,6 +23,12 @@ function formatCaptureMessage(target: string, cap: CaptureResult): string {
       `• النوع         : ${cap.endpoint_kind ?? 'TELEGRAM_MEDIA_SERVER'} — سيرفر تيليجرام، ليس عنوان أي مشارك`,
       `• نطاق تيليجرام : ${cap.telegram_cidr ?? 'NOT_AVAILABLE'}`,
       `• حزم ملتقطة    : ${cap.packets_matched ?? 0}`,
+      '',
+      '[ قياسات حقيقية من الكول (استقبال حساب الالتقاط) ]',
+      `• Bitrate وارد  : ${cap.incoming_bitrate_kbps ?? 'NOT_AVAILABLE'} kbps`,
+      `• Jitter الوصول : ${cap.incoming_jitter_ms ?? 'NOT_AVAILABLE'} ms`,
+      `• معدّل الحزم   : ${cap.incoming_pps ?? 'NOT_AVAILABLE'} pps`,
+      `• Real Media Packet Loss : NOT_AVAILABLE (مشفّر — لا أرقام تسلسل)`,
     );
   } else if (cap.status === 'done') {
     lines.push(
