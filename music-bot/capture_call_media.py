@@ -93,7 +93,10 @@ async def run(target: str, window: float) -> dict:
     # fall back to TG_STRING_SESSION, which is a Telethon string).
     api_id = (os.environ.get("API_ID") or os.environ.get("TG_API_ID") or "").strip()
     api_hash = (os.environ.get("API_HASH") or os.environ.get("TG_API_HASH") or "").strip()
-    session = os.environ.get("SESSION_STRING", "").strip()
+    # Prefer SESSION_STRING1 — a SEPARATE login of the same account dedicated to
+    # capture, so it never collides with the streamer's live SESSION_STRING
+    # (AUTH_KEY_DUPLICATED). Fall back to SESSION_STRING only if that's all there is.
+    session = (os.environ.get("SESSION_STRING1") or os.environ.get("SESSION_STRING") or "").strip()
     if not api_id.isdigit() or not api_hash or not session:
         return {"timestamp": ts, "ok": False, "error": "MISSING_PYROGRAM_CREDENTIALS",
                 "note": "املأ الأسرار الناقصة على GitHub (api_id/api_hash من TG_* أو API_*؛ session من SESSION_STRING)",

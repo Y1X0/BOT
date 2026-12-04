@@ -64,6 +64,7 @@ jobs:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           API_HASH: ${{ secrets.API_HASH }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          SESSION_STRING1: ${{ secrets.SESSION_STRING1 }}
           SESSION_STRING: ${{ secrets.SESSION_STRING }}
           TARGET_INPUT: ${{ inputs.target_input }}
           WINDOW_SEC: ${{ inputs.window_sec }}
@@ -73,7 +74,7 @@ jobs:
           sudo env \
             "API_ID=$API_ID" "TG_API_ID=$TG_API_ID" \
             "API_HASH=$API_HASH" "TG_API_HASH=$TG_API_HASH" \
-            "SESSION_STRING=$SESSION_STRING" \
+            "SESSION_STRING1=$SESSION_STRING1" "SESSION_STRING=$SESSION_STRING" \
             "$(command -v python)" music-bot/capture_call_media.py "$TARGET_INPUT" "$WINDOW_SEC" | tee result.json
 
       - name: Upload result
