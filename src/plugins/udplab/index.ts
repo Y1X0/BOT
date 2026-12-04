@@ -218,7 +218,7 @@ function renderFieldTest(cap: CaptureResult, real: RealUdpResult, linkedProbe?: 
     '① <b>الكول الحقيقي (انضمام + التقاط مباشر)</b>\n' +
     renderCaptureSection(cap) +
     '\n┈┈┈┈┈┈┈┈┈┈\n\n' +
-    ${probeLine}\n +
+    `${probeLine}\n` +
     '② <b>اختبار UDP حقيقي (STUN عبر الشبكة)</b>\n' +
     `<b>النتيجة:</b> ${vIcon(real.verdict)}\n` +
     `<b>الهدف:</b> <code>${esc(real.target)}</code>\n` +
@@ -256,7 +256,6 @@ function renderFull(sim: NetSimResult, real: RealUdpResult, call: { online: bool
     `<b>Jitter (StdDev / RFC3550):</b> ${na(sim.jitterStdMs, ' ms')} / ${na(sim.jitterRfcMs, ' ms')}\n` +
     `<b>المدة:</b> ${sim.durationMs} ms\n` +
     '┈┈┈┈┈┈┈┈┈┈\n\n' +
-    ${probeLine}\n +
     '② <b>اختبار UDP حقيقي (STUN عبر الشبكة)</b>\n' +
     `<b>النتيجة:</b> ${vIcon(real.verdict)}\n` +
     `<b>الهدف:</b> <code>${esc(real.target)}</code>\n` +
