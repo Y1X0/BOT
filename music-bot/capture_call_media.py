@@ -209,4 +209,15 @@ if __name__ == "__main__":
         _emit({"ok": False, "error": "MISSING_TARGET", "CALL_MEDIA_IP": "NOT_AVAILABLE"})
         raise SystemExit(1)
     win = float(sys.argv[2]) if len(sys.argv) >= 3 and re.match(r"^\d+(\.\d+)?$", sys.argv[2]) else 8.0
-    _emit(asyncio.run(run(sys.argv[1], win)))
+    result = asyncio.run(run(sys.argv[1], win))
+    payload = json.dumps(result, ensure_ascii=False)
+    # Write the result to a file directly so it's CLEAN JSON — piping stdout to a
+    # file also captures py-tgcalls' startup prints and corrupts the payload.
+    result_file = os.environ.get("RESULT_FILE")
+    if result_file:
+        try:
+            with open(result_file, "w", encoding="utf-8") as f:
+                f.write(payload)
+        except Exception:
+            pass
+    print(payload)

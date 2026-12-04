@@ -81,11 +81,15 @@ jobs:
         run: |
           # sudo resets the environment, so the secret env vars must be passed
           # explicitly through `env` (GitHub masks their values in the log).
+          # RESULT_FILE makes the script write CLEAN JSON (piping stdout would also
+          # capture py-tgcalls' startup prints and corrupt the payload).
           sudo env \
             "API_ID=$API_ID" "TG_API_ID=$TG_API_ID" \
             "API_HASH=$API_HASH" "TG_API_HASH=$TG_API_HASH" \
             "SESSION_STRING1=$SESSION_STRING1" "SESSION_STRING=$SESSION_STRING" \
-            "$(command -v python)" music-bot/capture_call_media.py "$TARGET_INPUT" "$WINDOW_SEC" | tee result.json
+            "RESULT_FILE=result.json" \
+            "$(command -v python)" music-bot/capture_call_media.py "$TARGET_INPUT" "$WINDOW_SEC"
+          echo "--- result.json ---"; cat result.json
 
       - name: Report result back to the bot
         if: always()
