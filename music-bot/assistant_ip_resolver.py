@@ -421,6 +421,26 @@ async def layer1_mtproto_discovery(
         }
 
 
+def _collect_local_udp(pids: List[int]) -> Dict[str, Any]:
+    """The obtainable truth: the LOCAL UDP ports the media worker opened, and
+    whether any media socket is present. The REMOTE address is not here because
+    WebRTC uses unconnected UDP sockets (sendto), so it never appears in the
+    socket table — reading it would need packet capture (CAP_NET_RAW)."""
+    if psutil is None:
+        return {"present": False, "ports": [], "socket_count": 0, "note": "psutil غير متوفر"}
+    ports: List[int] = []
+    count = 0
+    for pid in pids:
+        try:
+            for c in psutil.Process(pid).net_connections(kind="udp"):
+                count += 1
+                if c.laddr and getattr(c.laddr, "port", None):
+                    ports.append(int(c.laddr.port))
+        except Exception:  # noqa: BLE001
+            continue
+    return {"present": count > 0, "ports": sorted(set(ports)), "socket_count": count}
+
+
 def _resolve_media_worker_pids(explicit_pids: Optional[List[int]] = None) -> Tuple[List[int], List[Dict[str, Any]]]:
     pids: List[int] = []
     notes: List[Dict[str, Any]] = []
@@ -820,6 +840,9 @@ async def analyze_telegram_link(link: str, window_sec: float = 2.0) -> Dict[str,
             "note": "المساعد منضمّ للمكالمة فعلياً عبر جلسته؛ تم تخطّي فحص Telethon",
         }
         l2 = await layer2_udp_endpoint_discovery(call_active=True, window_sec=valid_window)
+        # The obtainable local-side truth: which UDP ports the media worker opened.
+        _pids, _ = _resolve_media_worker_pids()
+        l2["local_media"] = _collect_local_udp(_pids)
         ntg_report = await NTgCallsStatsAdapter().collect_window_async(
             chat_id=l1.get("entity_id"), call_id=None, samples_count=1, interval_sec=0.0)
         l3 = layer3_media_measurements(l1, l2, ntg_report)

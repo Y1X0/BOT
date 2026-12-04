@@ -424,17 +424,30 @@ export function formatCallInspectMessage(res: EndpointAnalysisResult): string {
   const bitrate = displayMetric(metrics.bitrate_kbps);
   const rtt = displayMetric(metrics.rtt_ms);
 
+  // Local-side truth we CAN obtain: the media worker's own UDP ports + presence.
+  const l2 = res.layer2 && typeof res.layer2 === "object" ? (res.layer2 as Record<string, unknown>) : {};
+  const lm =
+    l2.local_media && typeof l2.local_media === "object" ? (l2.local_media as Record<string, unknown>) : {};
+  const mediaPresent = Boolean(lm.present);
+  const localPorts = Array.isArray(lm.ports) ? (lm.ports as unknown[]).join(", ") : "";
+  const sockCount = typeof lm.socket_count === "number" ? lm.socket_count : 0;
+
   return [
-    "[ /call_inspect — فحص الجلسة والعناوين ]",
+    "[ /call_inspect — فحص الجلسة والمكالمة ]",
     `الوقت (UTC)                 : ${res.timestamp}`,
     `المصدر                      : ${res.sourceInput}`,
     `حالة المكالمة (Layer 1)     : ${callState} (نشطة مؤكدة: ${callActive ? "نعم" : "لا"})`,
     "",
-    "[ تصنيف العناوين ]",
-    `• USER_SUPPLIED_ENDPOINT     : ${res.verdict.USER_SUPPLIED_ENDPOINT}`,
+    "[ وسائط المساعد (المتاح فعلياً) ]",
+    `• تدفق وسائط نشط   : ${mediaPresent ? "نعم ✅" : "لا"}`,
+    `• بورتات UDP محلية : ${localPorts || "NOT_AVAILABLE"}`,
+    `• عدد السوكِتّات    : ${sockCount}`,
+    "",
+    "[ العنوان البعيد (مسار الصوت) ]",
     `• OBSERVED_ENDPOINT          : ${res.verdict.OBSERVED_ENDPOINT}`,
-    `• TELEGRAM_NETWORK_CANDIDATE : ${res.verdict.TELEGRAM_NETWORK_CANDIDATE}`,
     `• CALL_MEDIA_IP              : ${res.verdict.CALL_MEDIA_IP}`,
+    "  ↳ غير متاح: WebRTC يستخدم UDP غير موصول، فالعنوان البعيد غير مكشوف",
+    "    (يحتاج التقاط حزم — صلاحية غير متوفرة على Render).",
     "",
     "[ مؤشرات Layer 3 ]",
     `• Packet Loss : ${loss}`,
