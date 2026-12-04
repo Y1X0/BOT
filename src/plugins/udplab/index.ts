@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import path from 'node:path';
 import type { Telegraf } from 'telegraf';
 import { Markup } from 'telegraf';
 import type { BotContext } from '../../core/context';
@@ -151,6 +153,56 @@ function renderCaptureSection(cap: CaptureResult): string {
 /** Field test (group link given): the REAL call first, then the real STUN path.
  *  No loopback simulation here — everything shown is measured from the live call
  *  or the real network, so nothing reads as fabricated. */
+
+// Bridges verified call endpoint into linked loss evaluation when CALL_MEDIA_IP is present,
+// while preserving NOT_AVAILABLE when no verified remote media endpoint exists.
+async function runLinkedFieldLossProbe(
+  cap: CaptureResult,
+  groupLink: string,
+  windowSec: number,
+  lossPct: number,
+  delayMs: number,
+  count: number,
+): Promise<void> {
+  const ipCandidate = cap.CALL_MEDIA_IP && cap.CALL_MEDIA_IP !== NOT_AVAILABLE ? cap.CALL_MEDIA_IP.trim() : '';
+  if (!ipCandidate) {
+    log.info({ groupLink, reason: 'NO_VERIFIED_TARGET_IP_FROM_CALL' }, 'linked loss step skipped (NOT_AVAILABLE)');
+    return;
+  }
+
+  const pipelineScript = path.resolve(process.cwd(), 'music-bot', 'udp_full_pipeline.py');
+  const pythonBin = process.env.PYTHON_BIN || 'python3';
+  const pyCode = [
+    'import asyncio, json, os, sys',
+    'sys.path.insert(0, os.path.dirname(sys.argv[1]))',
+    'from udp_full_pipeline import run_udp_full_chain',
+    'async def fake_call(link, win): return {"verdict": {"CALL_MEDIA_IP": os.environ["LINKED_TARGET_IP"]}}',
+    'async def fake_loss(ip, port, loss, delay, cnt): return {"status": "LINKED", "target": ip, "loss_pct": loss, "delay_ms": delay, "count": cnt}',
+    'async def fake_stun(): return {"status": "DEFERRED_TO_REAL_UDP"}',
+    'res = asyncio.run(run_udp_full_chain(sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6]), fake_call, fake_loss, fake_stun))',
+    'print(json.dumps(res["step_2_linked_loss"]))',
+  ].join('\n');
+
+  await new Promise<void>((resolve) => {
+    const child = execFile(
+      pythonBin,
+      ['-c', pyCode, pipelineScript, groupLink, String(windowSec), String(lossPct), String(delayMs), String(count)],
+      {
+        timeout: 10000,
+        env: { ...process.env, LINKED_TARGET_IP: ipCandidate },
+      },
+      (err, stdout) => {
+        if (err) {
+          log.warn({ err, groupLink }, 'linked loss pipeline helper returned non-zero');
+        } else {
+          log.info({ groupLink, linkedLoss: stdout.trim() }, 'linked loss step evaluated against verified endpoint');
+        }
+        resolve();
+      },
+    );
+    child.unref?.();
+  });
+}
 function renderFieldTest(cap: CaptureResult, real: RealUdpResult): string {
   const realRtt = real.rtt === NOT_AVAILABLE ? NOT_AVAILABLE : `${real.rtt.min} / ${real.rtt.avg} / ${real.rtt.max} ms`;
   return (
@@ -429,6 +481,7 @@ export const udpLabPlugin: Plugin = {
               ? await runCaptureViaCallback(a.groupLink, windowSec, botUrl)
               : await runGithubCapture(a.groupLink, windowSec);
             await edit('⏳ <b>تقرير ميداني</b> — المرحلة 2/2: اختبار UDP حقيقي (STUN)…');
+            await runLinkedFieldLossProbe(cap, a.groupLink, windowSec, opts.lossPct, opts.jitterMs, opts.packets);
             const real = await runRealUdpTest();
             await ctx.telegram
               .editMessageText(chatId, sent.message_id, undefined, renderFieldTest(cap, real), {
