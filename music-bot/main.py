@@ -369,12 +369,20 @@ async def call_inspect(request: web.Request) -> web.Response:
     # were the ones who joined. This is what makes /call_inspect + the join work
     # as one command.
     join_chat_id = data.get("chat_id")
-    autojoin = bool(data.get("autojoin", True)) and join_chat_id is not None
+    # Only autojoin for GROUP/supergroup/channel chats (negative ids). A positive
+    # id is a user/private chat — joining a "call" there means phone.RequestCall
+    # (a 1-to-1 call), which is wrong and hits USER_PRIVACY_RESTRICTED. So skip it.
+    try:
+        _jcid_int = int(join_chat_id) if join_chat_id is not None else None
+    except (TypeError, ValueError):
+        _jcid_int = None
+    is_group = _jcid_int is not None and _jcid_int < 0
+    autojoin = bool(data.get("autojoin", True)) and is_group
     joined_here = False
-    join_note = "no_autojoin"
+    join_note = "no_autojoin" if _jcid_int is None or is_group else "not_a_group_chat"
     if autojoin:
         try:
-            jcid = int(join_chat_id)
+            jcid = _jcid_int
             # Keep the silent stream alive a bit longer than the inspection window.
             status = await silent_call_join(jcid, int(window) + 15)
             join_note = status

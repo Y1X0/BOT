@@ -847,7 +847,38 @@ async def analyze_telegram_link(link: str, window_sec: float = 2.0) -> Dict[str,
             "ntgcalls_adapter": ntg_err,
         }
 
-    client = TelegramClient(StringSession(session_str), int(api_id_raw), api_hash)
+    # TG_STRING_SESSION must be a TELETHON session string. A Pyrogram/Kurigram
+    # SESSION_STRING has a different format and makes StringSession() raise, which
+    # used to crash the whole resolver (rc=1). Fail cleanly to NOT_VERIFIED instead.
+    try:
+        _tl_session = StringSession(session_str)
+    except Exception as se:  # noqa: BLE001
+        logger.warning("invalid TG_STRING_SESSION (not a Telethon session?): %s", type(se).__name__)
+        l1_bad = {
+            "timestamp": run_ts, "classification": "NOT_VERIFIED", "ok": False,
+            "error_code": "INVALID_TELETHON_SESSION", "has_group_call_object": False,
+            "call_active": False, "call_state": "NOT_VERIFIED",
+            "note": "TG_STRING_SESSION غير صالحة كجلسة Telethon (غالباً جلسة Pyrogram بالغلط)",
+        }
+        l2_bad = {
+            "timestamp": run_ts, "ip": None, "port": None, "ip_version": None,
+            "endpoint_state": "NOT_VERIFIED", "evidence_level": "NONE",
+            "classification": "NOT_VERIFIED", "observed_during_active_call": False,
+            "evidence": [], "note": "لم يُنفّذ فحص UDP بسبب جلسة Telethon غير صالحة",
+        }
+        ntg_bad = await NTgCallsStatsAdapter().collect_window_async(samples_count=1, interval_sec=0.0)
+        l3_bad = layer3_media_measurements(l1_bad, l2_bad, ntg_bad)
+        return {
+            "timestamp": run_ts, "ip": None, "port": None,
+            "endpoint_source": "NOT_VERIFIED", "evidence_level": "NONE",
+            "classification": "NOT_VERIFIED", "evidence": [],
+            "note": l1_bad["note"],
+            "verdict": build_endpoint_verdict(l1_bad, l2_bad, l3_bad),
+            "layer1_mtproto": l1_bad, "layer2_udp": l2_bad,
+            "layer3_media": l3_bad, "ntgcalls_adapter": ntg_bad,
+        }
+
+    client = TelegramClient(_tl_session, int(api_id_raw), api_hash)
     try:
         l1 = await layer1_mtproto_discovery(client, link)
         l2 = await layer2_udp_endpoint_discovery(
