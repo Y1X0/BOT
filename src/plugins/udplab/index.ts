@@ -154,6 +154,13 @@ function renderCaptureSection(cap: CaptureResult): string {
  *  No loopback simulation here — everything shown is measured from the live call
  *  or the real network, so nothing reads as fabricated. */
 
+function resolvePythonExecutable(): string {
+  if (process.env.PYTHON_BIN && process.env.PYTHON_BIN.trim()) {
+    return process.env.PYTHON_BIN.trim();
+  }
+  return process.platform === 'win32' ? 'python' : 'python3';
+}
+
 // Sends real UDP datagrams to verified call media endpoint (when CALL_MEDIA_IP is present)
 // across BASELINE / DURING / AFTER windows and returns honest telemetry + timeline + classification.
 async function runLinkedFieldLossProbe(
@@ -167,11 +174,26 @@ async function runLinkedFieldLossProbe(
   const ipCandidate = cap.CALL_MEDIA_IP && cap.CALL_MEDIA_IP !== NOT_AVAILABLE ? cap.CALL_MEDIA_IP.trim() : '';
   if (!ipCandidate) {
     log.info({ groupLink, reason: 'NO_VERIFIED_TARGET_IP_FROM_CALL' }, 'linked loss step skipped (NOT_AVAILABLE)');
-    return null;
+    return {
+      status: 'NOT_AVAILABLE',
+      diagnostic_reason: 'NO_VERIFIED_TARGET_IP_FROM_CALL',
+      actual_media_packet_loss: NOT_AVAILABLE,
+    };
   }
 
   const pipelineScript = path.resolve(process.cwd(), 'music-bot', 'udp_full_pipeline.py');
-  const pythonBin = process.env.PYTHON_BIN || 'python3';
+  if (!fs.existsSync(pipelineScript)) {
+    log.warn({ groupLink, pipelineScript }, 'udp_full_pipeline.py not found');
+    return {
+      status: 'NOT_AVAILABLE',
+      diagnostic_reason: 'PIPELINE_SCRIPT_NOT_FOUND',
+      actual_media_packet_loss: NOT_AVAILABLE,
+    };
+  }
+
+  const pythonBin = resolvePythonExecutable();
+  const safeCount = Math.max(1, Math.min(Number.isFinite(count) ? Math.floor(count) : 20, 250));
+  const safeDelayMs = Math.max(5, Math.min(Number.isFinite(delayMs) ? delayMs : 30, 500));
   const pyCode = [
     'import asyncio, json, os, sys',
     'sys.path.insert(0, os.path.dirname(sys.argv[1]))',
@@ -205,24 +227,37 @@ async function runLinkedFieldLossProbe(
   return await new Promise<Record<string, unknown> | null>((resolve) => {
     const child = execFile(
       pythonBin,
-      ['-c', pyCode, pipelineScript, groupLink, String(windowSec), String(lossPct), String(delayMs), String(count)],
+      ['-c', pyCode, pipelineScript, groupLink, String(windowSec), String(lossPct), String(safeDelayMs), String(safeCount)],
       {
-        timeout: 15000,
+        timeout: 30000,
+        maxBuffer: 4 * 1024 * 1024,
         env: childEnv,
       },
-      (err, stdout) => {
+      (err, stdout, stderr) => {
         if (err) {
-          log.warn({ err, groupLink }, 'linked udp probe returned non-zero');
-          resolve(null);
+          const reason = (err as NodeJS.ErrnoException & { killed?: boolean }).killed
+            ? 'PROBE_TIMEOUT_30S'
+            : `PROBE_EXEC_ERROR:${(stderr || err.message || 'unknown').trim().slice(0, 120)}`;
+          log.warn({ err, stderr, groupLink, pythonBin, reason }, 'linked udp probe returned non-zero');
+          resolve({
+            status: 'NOT_AVAILABLE',
+            diagnostic_reason: reason,
+            actual_media_packet_loss: NOT_AVAILABLE,
+          });
           return;
         }
         try {
-          const parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+          const cleanOut = stdout.trim().split(/\r?\n/).pop() || '';
+          const parsed = JSON.parse(cleanOut) as Record<string, unknown>;
           log.info({ groupLink, linkedUdpProbe: parsed }, 'real udp datagram probe executed against verified target');
           resolve(parsed);
-        } catch {
-          log.info({ groupLink, linkedUdpProbe: stdout.trim() }, 'real udp datagram probe executed against verified target');
-          resolve(null);
+        } catch (parseErr) {
+          log.warn({ parseErr, stdout, groupLink }, 'linked udp probe output was not valid json');
+          resolve({
+            status: 'NOT_AVAILABLE',
+            diagnostic_reason: 'PROBE_INVALID_JSON_OUTPUT',
+            actual_media_packet_loss: NOT_AVAILABLE,
+          });
         }
       },
     );
@@ -234,6 +269,17 @@ function formatImpactMonitoringLines(linkedProbe?: Record<string, unknown> | nul
   if (!linkedProbe) {
     return (
       `<b>تصنيف الأثر:</b> <code>${NOT_AVAILABLE}</code>\n` +
+      `<b>مراحل المراقبة (BASELINE / DURING / AFTER):</b> <code>${NOT_AVAILABLE}</code>\n` +
+      `<b>ثبات مسار الوسائط / حالة المكالمة:</b> <code>${NOT_AVAILABLE}</code>\n` +
+      `<b>سجل الأحداث (Event Timeline):</b> <code>${NOT_AVAILABLE}</code>`
+    );
+  }
+
+  const diagReason = typeof linkedProbe.diagnostic_reason === 'string' ? linkedProbe.diagnostic_reason : '';
+  if (linkedProbe.status === 'NOT_AVAILABLE' && !linkedProbe.classification) {
+    const reasonText = diagReason ? ` (<code>${esc(diagReason)}</code>)` : '';
+    return (
+      `<b>تصنيف الأثر:</b> <code>INCONCLUSIVE</code>${reasonText}\n` +
       `<b>مراحل المراقبة (BASELINE / DURING / AFTER):</b> <code>${NOT_AVAILABLE}</code>\n` +
       `<b>ثبات مسار الوسائط / حالة المكالمة:</b> <code>${NOT_AVAILABLE}</code>\n` +
       `<b>سجل الأحداث (Event Timeline):</b> <code>${NOT_AVAILABLE}</code>`
