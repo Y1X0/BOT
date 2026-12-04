@@ -89,12 +89,16 @@ def _resolve_ref(link: str) -> str:
 
 async def run(target: str, window: float) -> dict:
     ts = _utc_now_iso()
-    api_id = os.environ.get("API_ID", "").strip()
-    api_hash = os.environ.get("API_HASH", "").strip()
+    # Read either plain or TG_-prefixed names (session must be PYROGRAM — do NOT
+    # fall back to TG_STRING_SESSION, which is a Telethon string).
+    api_id = (os.environ.get("API_ID") or os.environ.get("TG_API_ID") or "").strip()
+    api_hash = (os.environ.get("API_HASH") or os.environ.get("TG_API_HASH") or "").strip()
     session = os.environ.get("SESSION_STRING", "").strip()
     if not api_id.isdigit() or not api_hash or not session:
         return {"timestamp": ts, "ok": False, "error": "MISSING_PYROGRAM_CREDENTIALS",
-                "note": "API_ID/API_HASH/SESSION_STRING غير مكتملة", "CALL_MEDIA_IP": "NOT_AVAILABLE"}
+                "note": "املأ الأسرار الناقصة على GitHub (api_id/api_hash من TG_* أو API_*؛ session من SESSION_STRING)",
+                "have": {"api_id": bool(api_id), "api_hash": bool(api_hash), "session": bool(session)},
+                "CALL_MEDIA_IP": "NOT_AVAILABLE"}
 
     try:
         from pyrogram import Client
