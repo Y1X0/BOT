@@ -806,6 +806,36 @@ async def analyze_telegram_link(link: str, window_sec: float = 2.0) -> Dict[str,
     api_hash = (os.environ.get("TG_API_HASH") or os.environ.get("API_HASH") or "").strip()
     session_str = os.environ.get("TG_STRING_SESSION", "").strip()
 
+    # FORCE path: the streamer already joined the call via its own (Pyrogram)
+    # session, so the media worker + UDP socket exist. Skip the separate Telethon
+    # discovery entirely and go straight to Layer 2/3 UDP inspection. This makes
+    # /call_inspect work with NO TG_STRING_SESSION at all.
+    if os.environ.get("FORCE_CALL_ACTIVE") == "1":
+        forced_chat = os.environ.get("FORCE_CHAT_ID", "")
+        l1 = {
+            "timestamp": run_ts, "classification": "OBSERVED FACT", "ok": True,
+            "entity_id": int(forced_chat) if forced_chat.lstrip("-").isdigit() else None,
+            "has_group_call_object": True, "call_active": True,
+            "call_state": "ACTIVE_FORCED_BY_STREAMER", "call_id": None,
+            "note": "المساعد منضمّ للمكالمة فعلياً عبر جلسته؛ تم تخطّي فحص Telethon",
+        }
+        l2 = await layer2_udp_endpoint_discovery(call_active=True, window_sec=valid_window)
+        ntg_report = await NTgCallsStatsAdapter().collect_window_async(
+            chat_id=l1.get("entity_id"), call_id=None, samples_count=1, interval_sec=0.0)
+        l3 = layer3_media_measurements(l1, l2, ntg_report)
+        ep = l2.get("endpoint_state", "NOT_VERIFIED")
+        return {
+            "timestamp": _utc_now_iso(),
+            "ip": l2.get("ip") if ep != "NOT_VERIFIED" else None,
+            "port": l2.get("port") if ep != "NOT_VERIFIED" else None,
+            "endpoint_source": ep, "evidence_level": l2.get("evidence_level", "NONE"),
+            "classification": l2.get("classification", "NOT_VERIFIED"),
+            "evidence": l2.get("evidence", []), "note": l2.get("note", ""),
+            "verdict": build_endpoint_verdict(l1, l2, l3),
+            "layer1_mtproto": l1, "layer2_udp": l2, "layer3_media": l3,
+            "ntgcalls_adapter": ntg_report,
+        }
+
     if not TELETHON_AVAILABLE or not api_id_raw.isdigit() or not api_hash or not session_str:
         l1_err = {
             "timestamp": run_ts,

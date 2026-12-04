@@ -363,36 +363,37 @@ async def call_inspect(request: web.Request) -> web.Response:
     if not link:
         return web.json_response({"ok": False, "error": "bad_request"}, status=400)
 
-    # Autojoin: if a chat_id is given and the assistant isn't already in the call,
-    # join it silently FIRST so the ntgcalls media worker (and its UDP socket)
-    # actually exists for the resolver to inspect. We leave again afterwards if we
-    # were the ones who joined. This is what makes /call_inspect + the join work
-    # as one command.
-    join_chat_id = data.get("chat_id")
-    # Only autojoin for GROUP/supergroup/channel chats (negative ids). A positive
-    # id is a user/private chat — joining a "call" there means phone.RequestCall
-    # (a 1-to-1 call), which is wrong and hits USER_PRIVACY_RESTRICTED. So skip it.
-    try:
-        _jcid_int = int(join_chat_id) if join_chat_id is not None else None
-    except (TypeError, ValueError):
-        _jcid_int = None
-    is_group = _jcid_int is not None and _jcid_int < 0
-    autojoin = bool(data.get("autojoin", True)) and is_group
+    # Autojoin so /call_inspect works by LINK from anywhere (incl. a private chat):
+    # resolve the group from the link itself, silently join its call so the
+    # ntgcalls media worker (and its UDP socket) exists, inspect, then leave if we
+    # joined. The passed chat_id is only a fallback (and only if it's a group).
+    target_chat_id = await _resolve_link_chatid(link)
+    if target_chat_id is None:
+        try:
+            c = int(data.get("chat_id"))
+            if c < 0:
+                target_chat_id = c
+        except (TypeError, ValueError):
+            pass
+
+    autojoin = bool(data.get("autojoin", True)) and target_chat_id is not None and target_chat_id < 0
     joined_here = False
-    join_note = "no_autojoin" if _jcid_int is None or is_group else "not_a_group_chat"
+    force_active = False
+    join_note = "no_target" if target_chat_id is None else "resolved"
     if autojoin:
         try:
-            jcid = _jcid_int
-            # Keep the silent stream alive a bit longer than the inspection window.
-            status = await silent_call_join(jcid, int(window) + 15)
+            status = await silent_call_join(target_chat_id, int(window) + 15)
             join_note = status
-            if status == "joined":
-                joined_here = True
-                # Give WebRTC a moment to open the UDP socket before inspecting.
-                await asyncio.sleep(1.5)
+            if status in ("joined", "already"):
+                # The assistant is in the call now → the media worker exists, so the
+                # resolver can inspect the UDP path without a separate Telethon session.
+                force_active = True
+                joined_here = status == "joined"
+                if joined_here:
+                    await asyncio.sleep(1.5)  # let WebRTC open the UDP socket
         except Exception as e:  # noqa: BLE001
             join_note = f"join_failed:{type(e).__name__}"
-            log.info("call_inspect autojoin failed for %s: %s", join_chat_id, e)
+            log.info("call_inspect autojoin failed for %s: %s", target_chat_id, e)
 
     import os as _os
     import sys as _sys
@@ -402,6 +403,11 @@ async def call_inspect(request: web.Request) -> web.Response:
     # The call's UDP socket is owned by THIS process (py-tgcalls runs in-process),
     # so point the resolver's media-worker inspection at our own PID.
     env.setdefault("MEDIA_WORKER_PIDS", str(_os.getpid()))
+    # Tell the resolver the call is live (we just joined) so it inspects the UDP
+    # path directly, with no second Telethon session required.
+    if force_active and target_chat_id is not None:
+        env["FORCE_CALL_ACTIVE"] = "1"
+        env["FORCE_CHAT_ID"] = str(target_chat_id)
     try:
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -430,9 +436,9 @@ async def call_inspect(request: web.Request) -> web.Response:
         # If WE joined for this inspection, leave again — don't linger in the call.
         if joined_here:
             try:
-                await calls.leave_call(int(join_chat_id))
+                await calls.leave_call(int(target_chat_id))
             except Exception as e:  # noqa: BLE001
-                log.info("call_inspect auto-leave failed for %s: %s", join_chat_id, e)
+                log.info("call_inspect auto-leave failed for %s: %s", target_chat_id, e)
 
 
 @routes.post("/play")
@@ -1761,6 +1767,38 @@ def _ensure_silence(duration: int) -> bool:
     except Exception as e:  # noqa: BLE001
         log.warning("vcjoin silence generation failed: %s", e)
         return False
+
+
+async def _resolve_link_chatid(link: str) -> Optional[int]:
+    """Resolve a Telegram GROUP/channel link to its chat_id via the assistant
+    (Pyrogram), so /call_inspect works from a private chat by link alone.
+
+    Handles t.me/c/<id>, public t.me/<username>, and t.me/+<hash> /joinchat/<hash>
+    (the latter only if the assistant is already a member). Returns None if it
+    can't resolve or the assistant has no access."""
+    import re as _re
+
+    s = (link or "").strip()
+    m = _re.search(r"t\.me/c/(\d+)", s)
+    if m:
+        return int(f"-100{m.group(1)}")
+    # Invite or public — Pyrogram get_chat accepts an invite link or a username.
+    m = _re.search(r"t\.me/(?:\+|joinchat/)([A-Za-z0-9_-]{4,})", s)
+    ref: Optional[str] = None
+    if m:
+        ref = s  # pass the full invite link
+    else:
+        m = _re.search(r"t\.me/([A-Za-z][A-Za-z0-9_]{3,})", s)
+        if m:
+            ref = m.group(1)
+    if not ref:
+        return None
+    try:
+        chat = await assistant.get_chat(ref)
+        return int(getattr(chat, "id", 0)) or None
+    except Exception as e:  # noqa: BLE001
+        log.info("resolve link %s failed: %s", s, type(e).__name__)
+        return None
 
 
 async def silent_call_join(chat_id: int, duration: int) -> str:
