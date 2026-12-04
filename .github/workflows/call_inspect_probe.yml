@@ -1,0 +1,60 @@
+name: Call Inspect Probe (Layer 1)
+
+# Manual, on-demand probe that runs the resolver from a neutral environment.
+#
+# HONEST SCOPE — read before expecting output:
+#   This runs assistant_ip_resolver.py ALONE. No streamer joins the call here,
+#   so there is NO media worker to inspect: Layer 2 (UDP endpoint) and Layer 3
+#   (media metrics) stay NOT_AVAILABLE by design. What this DOES do is the
+#   Telethon Layer-1 check: is the group's voice chat active right now, from a
+#   clean network. CALL_MEDIA_IP is NOT obtainable here (see the main bot's
+#   /call_inspect notes). Nothing is ever fabricated.
+#
+# Requires repo secrets: TG_API_ID, TG_API_HASH, TG_STRING_SESSION
+#   (TG_STRING_SESSION must be a TELETHON session string — NOT the Pyrogram
+#    SESSION_STRING the streamer uses.)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_input:
+        description: "Telegram group link (https://t.me/...)"
+        required: true
+        type: string
+      window_sec:
+        description: "Inspection window in seconds (0 < sec <= 10)"
+        required: false
+        default: "3.0"
+        type: string
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install resolver deps
+        # The resolver only needs telethon + psutil; ntgcalls is optional and
+        # its import is already guarded. Keep it light (no py-tgcalls build).
+        run: |
+          python -m pip install --upgrade pip
+          pip install telethon psutil
+
+      - name: Run Layer-1 probe
+        # Inputs are passed through the environment (never interpolated into the
+        # shell line) so a crafted input can't inject shell commands.
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_STRING_SESSION: ${{ secrets.TG_STRING_SESSION }}
+          TARGET_INPUT: ${{ inputs.target_input }}
+          WINDOW_SEC: ${{ inputs.window_sec }}
+        run: |
+          python music-bot/assistant_ip_resolver.py "$TARGET_INPUT" "$WINDOW_SEC"
