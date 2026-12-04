@@ -25,6 +25,39 @@ export interface CaptureResult {
   status: 'done' | 'not_configured' | 'dispatch_failed' | 'timeout' | 'no_artifact' | 'error';
 }
 
+// --- Callback delivery (preferred): Actions POSTs the result straight to the
+// bot, so we never depend on downloading an artifact zip. ------------------
+interface Pending {
+  token: string;
+  resolve: (r: CaptureResult) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+const pending = new Map<string, Pending>();
+
+function parseCaptureRaw(raw: Record<string, unknown>): CaptureResult {
+  return {
+    ok: raw.ok === true,
+    status: 'done',
+    CALL_MEDIA_IP: typeof raw.CALL_MEDIA_IP === 'string' ? raw.CALL_MEDIA_IP : 'NOT_AVAILABLE',
+    endpoint_kind: typeof raw.endpoint_kind === 'string' ? raw.endpoint_kind : undefined,
+    packets_matched: typeof raw.packets_matched === 'number' ? raw.packets_matched : undefined,
+    telegram_cidr: typeof raw.telegram_cidr === 'string' ? raw.telegram_cidr : undefined,
+    error: typeof raw.error === 'string' ? raw.error : undefined,
+    note: typeof raw.note === 'string' ? raw.note : undefined,
+  };
+}
+
+/** Called by the HTTP route when Actions posts a result. Returns false if the
+ *  tag/token don't match a pending capture (so the route can 401). */
+export function deliverCaptureResult(tag: string, token: string, raw: Record<string, unknown>): boolean {
+  const p = pending.get(tag);
+  if (!p || p.token !== token) return false;
+  clearTimeout(p.timer);
+  pending.delete(tag);
+  p.resolve(parseCaptureRaw(raw));
+  return true;
+}
+
 function headers(token: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
@@ -34,6 +67,68 @@ function headers(token: string): Record<string, string> {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Preferred path: dispatch the workflow with a callback URL, and wait for
+ * Actions to POST the result back to the bot (no artifact download needed).
+ * botBaseUrl is the bot's public origin (e.g. https://…onrender.com).
+ */
+export async function runCaptureViaCallback(
+  link: string,
+  windowSec: number,
+  botBaseUrl: string,
+  opts: { token?: string; timeoutMs?: number } = {},
+): Promise<CaptureResult> {
+  const ghToken = opts.token ?? process.env.GH_TOKEN ?? '';
+  if (!ghToken) return { ok: false, status: 'not_configured', note: 'GH_TOKEN غير مضبوط على السيرفر' };
+
+  const runTag = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const cbToken = Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+  const callbackUrl = `${botBaseUrl.replace(/\/+$/, '')}/capture_result`;
+
+  const waitResult = new Promise<CaptureResult>((resolve) => {
+    const timer = setTimeout(() => {
+      pending.delete(runTag);
+      resolve({ ok: false, status: 'timeout', note: 'لم يصل رد من Actions خلال المهلة' });
+    }, opts.timeoutMs ?? 6 * 60 * 1000);
+    pending.set(runTag, { token: cbToken, resolve, timer });
+  });
+
+  try {
+    const res = await fetch(`${GH_API}/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
+      method: 'POST',
+      headers: { ...headers(ghToken), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ref: REF,
+        inputs: {
+          target_input: link,
+          window_sec: String(windowSec),
+          run_tag: runTag,
+          callback_url: callbackUrl,
+          callback_token: cbToken,
+        },
+      }),
+    });
+    if (res.status !== 204) {
+      const p = pending.get(runTag);
+      if (p) {
+        clearTimeout(p.timer);
+        pending.delete(runTag);
+      }
+      const body = await res.text().catch(() => '');
+      return { ok: false, status: 'dispatch_failed', error: `HTTP ${res.status}`, note: body.slice(0, 160) };
+    }
+  } catch (e) {
+    const p = pending.get(runTag);
+    if (p) {
+      clearTimeout(p.timer);
+      pending.delete(runTag);
+    }
+    return { ok: false, status: 'dispatch_failed', error: (e as Error).message };
+  }
+
+  return waitResult;
+}
 
 /**
  * Dispatch the capture workflow and wait for its result.

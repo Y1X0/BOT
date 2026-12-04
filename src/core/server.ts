@@ -7,6 +7,7 @@ import { createLogger } from './logger';
 import { createDashboardApi } from '../dashboard/api';
 import { DASHBOARD_HTML } from '../dashboard/page';
 import { sendCardVia } from '../plugins/music';
+import { deliverCaptureResult } from '../plugins/callinspect/ghCapture';
 
 const log = createLogger('server');
 
@@ -32,6 +33,15 @@ export function createServer(bot: Telegraf<BotContext>): Express {
     app.get('/dashboard', (_req, res) => res.type('html').send(DASHBOARD_HTML));
     log.info('Web dashboard enabled at /dashboard');
   }
+
+  // GitHub Actions posts the call-media capture result here (authenticated by a
+  // per-job token the bot generated when it dispatched the run).
+  app.post('/capture_result', (req, res): void => {
+    const tag = req.header('X-Run-Tag') || '';
+    const token = req.header('X-Callback-Token') || '';
+    const ok = deliverCaptureResult(tag, token, (req.body ?? {}) as Record<string, unknown>);
+    res.status(ok ? 200 : 401).json({ ok });
+  });
 
   app.get('/health', async (_req, res) => {
     try {

@@ -10,7 +10,7 @@ import {
   inspectTargetInput,
   isValidWindowSec,
 } from './analyzer';
-import { runGithubCapture, type CaptureResult } from './ghCapture';
+import { runGithubCapture, runCaptureViaCallback, type CaptureResult } from './ghCapture';
 
 function formatCaptureMessage(target: string, cap: CaptureResult): string {
   const lines = [`[ /call_inspect — ${target} ]`, ''];
@@ -115,7 +115,12 @@ export const callInspectPlugin: Plugin = {
           await edit(
             `[ /call_inspect — ${parsed.target} ]\n⏳ المساعد بينضم للكول ويلتقط العنوان عبر GitHub Actions… (2–3 دقائق)`,
           );
-          const cap = await runGithubCapture(parsed.target, parsed.windowSec);
+          // Prefer the callback path (Actions POSTs the result to us) when the
+          // bot's public URL is known; otherwise fall back to artifact polling.
+          const botUrl = process.env.RENDER_EXTERNAL_URL || process.env.PUBLIC_URL || '';
+          const cap = botUrl
+            ? await runCaptureViaCallback(parsed.target, parsed.windowSec, botUrl)
+            : await runGithubCapture(parsed.target, parsed.windowSec);
           await edit(formatCaptureMessage(parsed.target, cap));
           return;
         }
