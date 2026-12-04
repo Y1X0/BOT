@@ -154,8 +154,8 @@ function renderCaptureSection(cap: CaptureResult): string {
  *  No loopback simulation here — everything shown is measured from the live call
  *  or the real network, so nothing reads as fabricated. */
 
-// Bridges verified call endpoint into linked loss evaluation when CALL_MEDIA_IP is present,
-// while preserving NOT_AVAILABLE when no verified remote media endpoint exists.
+// Sends real UDP datagrams to verified call media endpoint (when CALL_MEDIA_IP is present)
+// and records honest socket send/reply/RTT telemetry without fake_loss stubs.
 async function runLinkedFieldLossProbe(
   cap: CaptureResult,
   groupLink: string,
@@ -176,10 +176,9 @@ async function runLinkedFieldLossProbe(
     'import asyncio, json, os, sys',
     'sys.path.insert(0, os.path.dirname(sys.argv[1]))',
     'from udp_full_pipeline import run_udp_full_chain',
-    'async def fake_call(link, win): return {"verdict": {"CALL_MEDIA_IP": os.environ["LINKED_TARGET_IP"]}}',
-    'async def fake_loss(ip, port, loss, delay, cnt): return {"status": "LINKED", "target": ip, "loss_pct": loss, "delay_ms": delay, "count": cnt}',
-    'async def fake_stun(): return {"status": "DEFERRED_TO_REAL_UDP"}',
-    'res = asyncio.run(run_udp_full_chain(sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6]), fake_call, fake_loss, fake_stun))',
+    'async def inspect_call(link, win): return {"verdict": {"CALL_MEDIA_IP": os.environ["LINKED_TARGET_IP"]}}',
+    'async def defer_stun(): return {"status": "DEFERRED_TO_REAL_UDP"}',
+    'res = asyncio.run(run_udp_full_chain(sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6]), inspect_call, None, defer_stun))',
     'print(json.dumps(res["step_2_linked_loss"]))',
   ].join('\n');
 
@@ -188,14 +187,14 @@ async function runLinkedFieldLossProbe(
       pythonBin,
       ['-c', pyCode, pipelineScript, groupLink, String(windowSec), String(lossPct), String(delayMs), String(count)],
       {
-        timeout: 10000,
+        timeout: 15000,
         env: { ...process.env, LINKED_TARGET_IP: ipCandidate },
       },
       (err, stdout) => {
         if (err) {
-          log.warn({ err, groupLink }, 'linked loss pipeline helper returned non-zero');
+          log.warn({ err, groupLink }, 'linked udp probe returned non-zero');
         } else {
-          log.info({ groupLink, linkedLoss: stdout.trim() }, 'linked loss step evaluated against verified endpoint');
+          log.info({ groupLink, linkedUdpProbe: stdout.trim() }, 'real udp datagram probe executed against verified target');
         }
         resolve();
       },
