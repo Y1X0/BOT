@@ -155,7 +155,7 @@ function renderCaptureSection(cap: CaptureResult): string {
  *  or the real network, so nothing reads as fabricated. */
 
 // Sends real UDP datagrams to verified call media endpoint (when CALL_MEDIA_IP is present)
-// and returns honest socket send/reply/RTT telemetry without fake_loss stubs.
+// across BASELINE / DURING / AFTER windows and returns honest telemetry + timeline + classification.
 async function runLinkedFieldLossProbe(
   cap: CaptureResult,
   groupLink: string,
@@ -178,9 +178,29 @@ async function runLinkedFieldLossProbe(
     'from udp_full_pipeline import run_udp_full_chain',
     'async def inspect_call(link, win): return {"verdict": {"CALL_MEDIA_IP": os.environ["LINKED_TARGET_IP"]}}',
     'async def defer_stun(): return {"status": "DEFERRED_TO_REAL_UDP"}',
-    'res = asyncio.run(run_udp_full_chain(sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6]), inspect_call, None, defer_stun))',
+    'async def sample_capture(_t): return {',
+    '  "incoming_pps": os.environ.get("CAP_PPS", "NOT_AVAILABLE"),',
+    '  "incoming_bitrate_kbps": os.environ.get("CAP_BITRATE", "NOT_AVAILABLE"),',
+    '  "incoming_jitter_ms": os.environ.get("CAP_JITTER", "NOT_AVAILABLE"),',
+    '  "packets_matched": os.environ.get("CAP_PACKETS", "0"),',
+    '  "media_endpoint": os.environ.get("LINKED_TARGET_IP", "NOT_AVAILABLE"),',
+    '  "call_state": os.environ.get("CAP_CALL_STATE", "NOT_AVAILABLE"),',
+    '  "capture_interrupted": os.environ.get("CAP_INTERRUPTED", "0") == "1",',
+    '}',
+    'res = asyncio.run(run_udp_full_chain(sys.argv[2], float(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5]), int(sys.argv[6]), inspect_call, None, defer_stun, sample_capture))',
     'print(json.dumps(res["step_2_linked_loss"]))',
   ].join('\n');
+
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    LINKED_TARGET_IP: ipCandidate,
+    CAP_PPS: String(cap.incoming_pps ?? NOT_AVAILABLE),
+    CAP_BITRATE: String(cap.incoming_bitrate_kbps ?? NOT_AVAILABLE),
+    CAP_JITTER: String(cap.incoming_jitter_ms ?? NOT_AVAILABLE),
+    CAP_PACKETS: String(cap.packets_matched ?? 0),
+    CAP_CALL_STATE: cap.status === 'done' && cap.CALL_MEDIA_IP && cap.CALL_MEDIA_IP !== NOT_AVAILABLE ? 'CONNECTED' : 'NOT_AVAILABLE',
+    CAP_INTERRUPTED: cap.status === 'timeout' || cap.status === 'error' ? '1' : '0',
+  };
 
   return await new Promise<Record<string, unknown> | null>((resolve) => {
     const child = execFile(
@@ -188,7 +208,7 @@ async function runLinkedFieldLossProbe(
       ['-c', pyCode, pipelineScript, groupLink, String(windowSec), String(lossPct), String(delayMs), String(count)],
       {
         timeout: 15000,
-        env: { ...process.env, LINKED_TARGET_IP: ipCandidate },
+        env: childEnv,
       },
       (err, stdout) => {
         if (err) {
@@ -209,8 +229,64 @@ async function runLinkedFieldLossProbe(
     child.unref?.();
   });
 }
+
+function formatImpactMonitoringLines(linkedProbe?: Record<string, unknown> | null): string {
+  if (!linkedProbe) {
+    return (
+      `<b>تصنيف الأثر:</b> <code>${NOT_AVAILABLE}</code>\n` +
+      `<b>مراحل المراقبة (BASELINE / DURING / AFTER):</b> <code>${NOT_AVAILABLE}</code>\n` +
+      `<b>ثبات مسار الوسائط / حالة المكالمة:</b> <code>${NOT_AVAILABLE}</code>\n` +
+      `<b>سجل الأحداث (Event Timeline):</b> <code>${NOT_AVAILABLE}</code>`
+    );
+  }
+
+  const clsObj =
+    linkedProbe.classification && typeof linkedProbe.classification === 'object'
+      ? (linkedProbe.classification as Record<string, unknown>)
+      : null;
+  const clsLabel = clsObj && typeof clsObj.classification === 'string' ? esc(clsObj.classification) : NOT_AVAILABLE;
+
+  const winsObj =
+    linkedProbe.windows && typeof linkedProbe.windows === 'object'
+      ? (linkedProbe.windows as Record<string, Record<string, unknown>>)
+      : null;
+  const bCnt = winsObj?.BASELINE?.sample_count ?? 0;
+  const dCnt = winsObj?.DURING?.sample_count ?? 0;
+  const aCnt = winsObj?.AFTER?.sample_count ?? 0;
+
+  const statesObj =
+    linkedProbe.call_states && typeof linkedProbe.call_states === 'object'
+      ? (linkedProbe.call_states as Record<string, unknown>)
+      : null;
+  const stateSummary = statesObj
+    ? `${esc(String(statesObj.BASELINE ?? NOT_AVAILABLE))} → ${esc(String(statesObj.DURING ?? NOT_AVAILABLE))} → ${esc(String(statesObj.AFTER ?? NOT_AVAILABLE))}`
+    : NOT_AVAILABLE;
+
+  const epObj =
+    linkedProbe.endpoint_stability && typeof linkedProbe.endpoint_stability === 'object'
+      ? (linkedProbe.endpoint_stability as Record<string, unknown>)
+      : null;
+  const epChanged = epObj?.endpoint_changed === true ? 'تغيّر' : epObj?.endpoint_changed === false ? 'ثابت' : NOT_AVAILABLE;
+
+  const eventsArr = Array.isArray(linkedProbe.event_timeline) ? linkedProbe.event_timeline : [];
+  const probeSentCount = eventsArr.filter(
+    (ev) => ev && typeof ev === 'object' && (ev as Record<string, unknown>).event_type === 'PROBE_SENT',
+  ).length;
+
+  return (
+    `<b>تصنيف الأثر:</b> <code>${clsLabel}</code>\n` +
+    `<b>عينات المراحل (B / D / A):</b> ${bCnt} / ${dCnt} / ${aCnt}\n` +
+    `<b>حالة المكالمة (B → D → A):</b> <code>${stateSummary}</code> · <b>المسار:</b> ${esc(String(epChanged))}\n` +
+    `<b>سجل الأحداث (Timeline):</b> ${eventsArr.length} حدث (${probeSentCount} حزمة مرسلة)`
+  );
+}
+
 function renderFieldTest(cap: CaptureResult, real: RealUdpResult, linkedProbe?: Record<string, unknown> | null): string {
-  const probeLine = linkedProbe && typeof linkedProbe.sent_packets === 'number' ? `<b>مسبار UDP للهدف المثبت:</b> مرسلة ${linkedProbe.sent_packets} · ردود ${linkedProbe.replies_received ?? 0} (${linkedProbe.elapsed_ms ?? 0} ms)` : `<b>مسبار UDP للهدف المثبت:</b> <code>${NOT_AVAILABLE}</code>`;
+  const probeLine =
+    linkedProbe && typeof linkedProbe.sent_packets === 'number'
+      ? `<b>مسبار UDP للهدف المثبت:</b> مرسلة ${linkedProbe.sent_packets} · ردود ${linkedProbe.replies_received ?? 0} (${linkedProbe.elapsed_ms ?? 0} ms)`
+      : `<b>مسبار UDP للهدف المثبت:</b> <code>${NOT_AVAILABLE}</code>`;
+  const impactBlock = formatImpactMonitoringLines(linkedProbe);
   const realRtt = real.rtt === NOT_AVAILABLE ? NOT_AVAILABLE : `${real.rtt.min} / ${real.rtt.avg} / ${real.rtt.max} ms`;
   return (
     '🧪📡 <b>تقرير ميداني — كولك الحقيقي</b>\n' +
@@ -219,6 +295,7 @@ function renderFieldTest(cap: CaptureResult, real: RealUdpResult, linkedProbe?: 
     renderCaptureSection(cap) +
     '\n┈┈┈┈┈┈┈┈┈┈\n\n' +
     `${probeLine}\n` +
+    `${impactBlock}\n\n` +
     '② <b>اختبار UDP حقيقي (STUN عبر الشبكة)</b>\n' +
     `<b>النتيجة:</b> ${vIcon(real.verdict)}\n` +
     `<b>الهدف:</b> <code>${esc(real.target)}</code>\n` +
@@ -230,7 +307,6 @@ function renderFieldTest(cap: CaptureResult, real: RealUdpResult, linkedProbe?: 
     '⚠️ <i>كل الأرقام هنا مقاسة فعلياً: المرحلة ① من كولك (استقبال حساب الالتقاط من سيرفر الوسائط)، والمرحلة ② حزم STUN حقيقية. لا محاكاة. فقد صوت المشاركين غير قابل للقياس (مشفّر) فيبقى NOT_AVAILABLE.</i>'
   );
 }
-
 function renderFull(sim: NetSimResult, real: RealUdpResult, call: { online: boolean; detail: string }): string {
   const realRtt = real.rtt === NOT_AVAILABLE ? NOT_AVAILABLE : `${real.rtt.min} / ${real.rtt.avg} / ${real.rtt.max} ms`;
   const delivery = sim.packetsSent > 0 ? `${Math.round((sim.packetsReceived / sim.packetsSent) * 1000) / 10}%` : NOT_AVAILABLE;
