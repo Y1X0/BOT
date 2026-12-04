@@ -1,0 +1,60 @@
+name: Capture Call Media Endpoint
+
+# Manual probe that ACTUALLY captures the remote media endpoint of a group call
+# via packet capture — the one thing Render can't do (no CAP_NET_RAW).
+#
+# HONEST SCOPE:
+#   The captured remote address is a TELEGRAM MEDIA SERVER (SFU), never a
+#   participant's IP — group-call media is server-relayed. If nothing is
+#   captured in the window, the result is NOT_AVAILABLE. No value is invented.
+#
+# Requires repo secrets:
+#   SESSION_STRING  -> the assistant's PYROGRAM session (same one the streamer uses)
+#   API_ID, API_HASH (or TG_API_ID / TG_API_HASH)
+#
+# The assistant must be a MEMBER of the group and the voice chat must be OPEN
+# when you run this.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_input:
+        description: "Telegram group link (https://t.me/...)"
+        required: true
+        type: string
+      window_sec:
+        description: "Capture window in seconds (2–30)"
+        required: false
+        default: "8"
+        type: string
+
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: System deps (ffmpeg + tcpdump present by default)
+        run: sudo apt-get update -y && sudo apt-get install -y ffmpeg
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install py-tgcalls kurigram tgcrypto scapy
+
+      - name: Capture (root, so scapy can sniff)
+        env:
+          API_ID: ${{ secrets.API_ID || secrets.TG_API_ID }}
+          API_HASH: ${{ secrets.API_HASH || secrets.TG_API_HASH }}
+          SESSION_STRING: ${{ secrets.SESSION_STRING }}
+          TARGET_INPUT: ${{ inputs.target_input }}
+          WINDOW_SEC: ${{ inputs.window_sec }}
+        run: |
+          sudo -E "$(command -v python)" music-bot/capture_call_media.py "$TARGET_INPUT" "$WINDOW_SEC"
