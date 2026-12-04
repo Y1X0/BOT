@@ -1820,7 +1820,9 @@ async def silent_call_join(chat_id: int, duration: int) -> str:
     if not _ensure_silence(duration):
         raise RuntimeError("silence_gen_failed")
 
-    await calls.play(chat_id, _audio(_VC_SILENCE))
+    # Fail fast: if the voice chat is closed/unjoinable, calls.play can hang.
+    # Cap it so /call_inspect returns quickly instead of timing out.
+    await asyncio.wait_for(calls.play(chat_id, _audio(_VC_SILENCE)), timeout=15)
     _last_join = time.monotonic()
     return "joined"
 

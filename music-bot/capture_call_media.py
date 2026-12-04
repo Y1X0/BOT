@@ -146,7 +146,11 @@ async def run(target: str, window: float) -> dict:
         await calls.start()
         sniffer.start()
         try:
-            await calls.play(chat_id, MediaStream(silence, video_flags=MediaStream.Flags.IGNORE))
+            # Fail fast if the call is closed/unjoinable instead of hanging.
+            await asyncio.wait_for(
+                calls.play(chat_id, MediaStream(silence, video_flags=MediaStream.Flags.IGNORE)),
+                timeout=20,
+            )
             joined = True
         except Exception as e:  # noqa: BLE001
             sniffer.stop()
