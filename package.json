@@ -51,6 +51,7 @@
     "@ton/core": "^0.63.1",
     "@ton/crypto": "^3.3.0",
     "@ton/ton": "^15.4.0",
+    "adm-zip": "^0.5.18",
     "docx": "^9.7.1",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
@@ -65,6 +66,7 @@
     "zod": "^3.24.1"
   },
   "devDependencies": {
+    "@types/adm-zip": "^0.5.8",
     "@types/express": "^4.17.21",
     "@types/node": "^22.10.5",
     "pino-pretty": "^13.0.0",

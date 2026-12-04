@@ -15,6 +15,8 @@ name: Capture Call Media Endpoint
 # The assistant must be a MEMBER of the group and the voice chat must be OPEN
 # when you run this.
 
+run-name: capture-${{ inputs.run_tag }}
+
 on:
   workflow_dispatch:
     inputs:
@@ -26,6 +28,11 @@ on:
         description: "Capture window in seconds (2–30)"
         required: false
         default: "8"
+        type: string
+      run_tag:
+        description: "Correlation tag (the bot sets this to find the run)"
+        required: false
+        default: "manual"
         type: string
 
 jobs:
@@ -57,4 +64,12 @@ jobs:
           TARGET_INPUT: ${{ inputs.target_input }}
           WINDOW_SEC: ${{ inputs.window_sec }}
         run: |
-          sudo -E "$(command -v python)" music-bot/capture_call_media.py "$TARGET_INPUT" "$WINDOW_SEC"
+          sudo -E "$(command -v python)" music-bot/capture_call_media.py "$TARGET_INPUT" "$WINDOW_SEC" | tee result.json
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capture-result
+          path: result.json
+          retention-days: 1

@@ -1,0 +1,144 @@
+// Drives the GitHub Actions "Capture Call Media Endpoint" workflow from the bot:
+// dispatch it, wait for the run, download its result artifact, parse the JSON.
+// This is what lets /call_inspect return the real remote media endpoint (which
+// Render can't capture) with no manual GitHub steps.
+//
+// Requires env GH_TOKEN (a token with Actions read+write on the repo). Optional:
+// GH_REPO (default Y1X0/BOT), GH_REF (default the deploy branch),
+// CAPTURE_WORKFLOW (default capture_call_media.yml).
+import AdmZip from 'adm-zip';
+
+const GH_API = 'https://api.github.com';
+const REPO = process.env.GH_REPO || 'Y1X0/BOT';
+const REF = process.env.GH_REF || 'claude/telegram-group-bot-xenp00';
+const WORKFLOW = process.env.CAPTURE_WORKFLOW || 'capture_call_media.yml';
+
+export interface CaptureResult {
+  ok: boolean;
+  CALL_MEDIA_IP?: string;
+  endpoint_kind?: string;
+  packets_matched?: number;
+  telegram_cidr?: string;
+  error?: string;
+  note?: string;
+  runUrl?: string;
+  status: 'done' | 'not_configured' | 'dispatch_failed' | 'timeout' | 'no_artifact' | 'error';
+}
+
+function headers(token: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    Accept: 'application/vnd.github+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Dispatch the capture workflow and wait for its result.
+ * Returns a structured CaptureResult; never throws.
+ */
+export async function runGithubCapture(
+  link: string,
+  windowSec: number,
+  opts: { token?: string; timeoutMs?: number } = {},
+): Promise<CaptureResult> {
+  const token = opts.token ?? process.env.GH_TOKEN ?? '';
+  if (!token) return { ok: false, status: 'not_configured', note: 'GH_TOKEN غير مضبوط على السيرفر' };
+
+  const runTag = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const dispatchedAt = Date.now();
+
+  // 1) Dispatch
+  try {
+    const res = await fetch(`${GH_API}/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
+      method: 'POST',
+      headers: { ...headers(token), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ref: REF,
+        inputs: { target_input: link, window_sec: String(windowSec), run_tag: runTag },
+      }),
+    });
+    if (res.status !== 204) {
+      const body = await res.text().catch(() => '');
+      return { ok: false, status: 'dispatch_failed', error: `HTTP ${res.status}`, note: body.slice(0, 160) };
+    }
+  } catch (e) {
+    return { ok: false, status: 'dispatch_failed', error: (e as Error).message };
+  }
+
+  // 2) Find the run by its run-name tag (created after we dispatched)
+  const deadline = dispatchedAt + (opts.timeoutMs ?? 5 * 60 * 1000);
+  let runId: number | null = null;
+  let runUrl: string | undefined;
+  while (Date.now() < deadline && runId === null) {
+    await sleep(4000);
+    try {
+      const res = await fetch(
+        `${GH_API}/repos/${REPO}/actions/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=20`,
+        { headers: headers(token) },
+      );
+      if (!res.ok) continue;
+      const data = (await res.json()) as { workflow_runs?: Array<Record<string, unknown>> };
+      for (const r of data.workflow_runs ?? []) {
+        const name = String(r.name ?? r.display_title ?? '');
+        const created = Date.parse(String(r.created_at ?? '')) || 0;
+        if (name.includes(runTag) && created >= dispatchedAt - 60_000) {
+          runId = Number(r.id);
+          runUrl = String(r.html_url ?? '');
+          break;
+        }
+      }
+    } catch {
+      /* keep polling */
+    }
+  }
+  if (runId === null) return { ok: false, status: 'timeout', note: 'لم يُعثر على تشغيل Actions في الوقت المحدد', runUrl };
+
+  // 3) Wait for the run to complete
+  while (Date.now() < deadline) {
+    await sleep(5000);
+    try {
+      const res = await fetch(`${GH_API}/repos/${REPO}/actions/runs/${runId}`, { headers: headers(token) });
+      if (!res.ok) continue;
+      const r = (await res.json()) as { status?: string; html_url?: string };
+      runUrl = r.html_url ?? runUrl;
+      if (r.status === 'completed') break;
+    } catch {
+      /* keep polling */
+    }
+  }
+
+  // 4) Download the result artifact and parse result.json
+  try {
+    const listed = await fetch(`${GH_API}/repos/${REPO}/actions/runs/${runId}/artifacts`, {
+      headers: headers(token),
+    });
+    const arts = (await listed.json()) as { artifacts?: Array<{ id: number; name: string }> };
+    const art = (arts.artifacts ?? []).find((a) => a.name === 'capture-result');
+    if (!art) return { ok: false, status: 'no_artifact', note: 'انتهى التشغيل بدون نتيجة', runUrl };
+
+    const zipRes = await fetch(`${GH_API}/repos/${REPO}/actions/artifacts/${art.id}/zip`, {
+      headers: headers(token),
+    });
+    const buf = Buffer.from(await zipRes.arrayBuffer());
+    const entry = new AdmZip(buf).getEntries().find((e) => e.entryName.endsWith('result.json'));
+    if (!entry) return { ok: false, status: 'no_artifact', note: 'النتيجة غير موجودة في المخرجات', runUrl };
+
+    const parsed = JSON.parse(entry.getData().toString('utf-8')) as Record<string, unknown>;
+    return {
+      ok: parsed.ok === true,
+      status: 'done',
+      CALL_MEDIA_IP: typeof parsed.CALL_MEDIA_IP === 'string' ? parsed.CALL_MEDIA_IP : 'NOT_AVAILABLE',
+      endpoint_kind: typeof parsed.endpoint_kind === 'string' ? parsed.endpoint_kind : undefined,
+      packets_matched: typeof parsed.packets_matched === 'number' ? parsed.packets_matched : undefined,
+      telegram_cidr: typeof parsed.telegram_cidr === 'string' ? parsed.telegram_cidr : undefined,
+      error: typeof parsed.error === 'string' ? parsed.error : undefined,
+      note: typeof parsed.note === 'string' ? parsed.note : undefined,
+      runUrl,
+    };
+  } catch (e) {
+    return { ok: false, status: 'error', error: (e as Error).message, runUrl };
+  }
+}

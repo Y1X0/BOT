@@ -10,6 +10,7 @@ import {
   inspectTargetInput,
   isValidWindowSec,
 } from './analyzer';
+import { runGithubCapture } from './ghCapture';
 
 const log = createLogger('plugin:callinspect');
 const owner = (ctx: BotContext): boolean => !!ctx.from && isBotOwner(ctx.from.id);
@@ -63,21 +64,45 @@ export const callInspectPlugin: Plugin = {
       if (!sent) return;
       const chatId = ctx.chat.id;
 
-      // Don't block the update handler: the Python run can take up to ~55s.
-      // Pass the current chat so the streamer can autojoin its call before
-      // inspecting (so the ntgcalls worker exists), then leave.
-      void inspectTargetInput(parsed.target, parsed.windowSec, undefined, ctx.chat.id)
-        .then((res) =>
-          ctx.telegram
-            .editMessageText(chatId, sent.message_id, undefined, formatCallInspectMessage(res))
-            .catch(() => undefined),
-        )
-        .catch(async (err) => {
-          log.error({ err }, 'call_inspect failed');
-          await ctx.telegram
-            .editMessageText(chatId, sent.message_id, undefined, '⚠️ تعذّر تنفيذ الفحص.')
-            .catch(() => undefined);
-        });
+      // Two stages in one command, edited progressively:
+      //  1) Render inspect (call state + local media) — fast.
+      //  2) GitHub Actions packet capture → remote media endpoint — a few minutes.
+      const edit = (text: string) =>
+        ctx.telegram.editMessageText(chatId, sent.message_id, undefined, text).catch(() => undefined);
+
+      void (async () => {
+        let baseText = '⚠️ تعذّر تنفيذ الفحص.';
+        try {
+          const res = await inspectTargetInput(parsed.target, parsed.windowSec, undefined, ctx.chat!.id);
+          baseText = formatCallInspectMessage(res);
+        } catch (err) {
+          log.error({ err }, 'call_inspect render stage failed');
+          await edit(baseText);
+          return;
+        }
+
+        // If no GitHub token is configured, just show the Render result + a hint.
+        if (!process.env.GH_TOKEN) {
+          await edit(`${baseText}\n\n[ العنوان البعيد ]\n• يحتاج ضبط GH_TOKEN لتشغيل الالتقاط تلقائياً عبر Actions.`);
+          return;
+        }
+
+        await edit(`${baseText}\n\n[ العنوان البعيد ]\n⏳ جاري الالتقاط عبر GitHub Actions… (قد ياخد 2–3 دقائق)`);
+
+        const cap = await runGithubCapture(parsed.target, parsed.windowSec);
+        let tail: string;
+        if (cap.status === 'done' && cap.CALL_MEDIA_IP && cap.CALL_MEDIA_IP !== 'NOT_AVAILABLE') {
+          tail =
+            `• CALL_MEDIA_IP : ${cap.CALL_MEDIA_IP}\n` +
+            `• النوع         : ${cap.endpoint_kind ?? 'TELEGRAM_MEDIA_SERVER'} (سيرفر تيليجرام، ليس مشاركاً)\n` +
+            `• حزم ملتقطة    : ${cap.packets_matched ?? 0}`;
+        } else if (cap.status === 'done') {
+          tail = `• CALL_MEDIA_IP : NOT_AVAILABLE\n• ${cap.note ?? 'لم يُلتقط عنوان خلال النافذة'}`;
+        } else {
+          tail = `• تعذّر الالتقاط (${cap.status})${cap.note ? ` — ${cap.note}` : ''}`;
+        }
+        await edit(`${baseText}\n\n[ العنوان البعيد — Actions ]\n${tail}`);
+      })();
     });
   },
 };
