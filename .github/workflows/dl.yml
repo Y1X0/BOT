@@ -74,11 +74,30 @@ jobs:
           URL: ${{ github.event.inputs.url }}
           MODE: ${{ github.event.inputs.mode }}
           QUALITY: ${{ github.event.inputs.quality }}
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
         run: |
           set -e
           mkdir -p out
           PROXY="socks5://127.0.0.1:40000"
           CLIENT="youtube:player_client=android,tv,web"
+
+          # YouTube now walls datacenter IPs with "Sign in to confirm you're not a
+          # bot". The fix is to pass cookies from a signed-in YouTube session. If
+          # the YT_COOKIES secret is set (a Netscape cookies.txt), use it; otherwise
+          # yt-dlp runs without cookies (and will likely hit the sign-in wall).
+          COOKIE_ARG=""
+          if [ -n "$YT_COOKIES" ]; then
+            # Accept the secret as raw cookies.txt OR a Base64 blob (same as the
+            # bot's YT_COOKIES env), so the exact value can be reused as-is.
+            printf '%s' "$YT_COOKIES" | base64 -d > /tmp/yt_cookies.txt 2>/dev/null || true
+            if ! grep -q "youtube" /tmp/yt_cookies.txt 2>/dev/null; then
+              printf '%s\n' "$YT_COOKIES" > /tmp/yt_cookies.txt
+            fi
+            COOKIE_ARG="--cookies /tmp/yt_cookies.txt"
+            echo "YouTube cookies: enabled ($(wc -c < /tmp/yt_cookies.txt) bytes)"
+          else
+            echo "YouTube cookies: NOT set (set the YT_COOKIES secret to avoid the sign-in wall)"
+          fi
 
           # Register a WARP account ONCE and build the wireproxy config. Cloudflare
           # rate-limits registration, so the old code (which re-registered on EVERY
@@ -153,13 +172,13 @@ jobs:
           dl_once() {
             if [ "$MODE" = "video" ]; then
               case "$QUALITY" in best|"") FMT="bv*+ba/b" ;; *) FMT="bv*[height<=$QUALITY]+ba/b[height<=$QUALITY]/b" ;; esac
-              timeout 180 ./venv/bin/yt-dlp --proxy "$PROXY" --extractor-args "$CLIENT" \
+              timeout 180 ./venv/bin/yt-dlp --proxy "$PROXY" --extractor-args "$CLIENT" $COOKIE_ARG \
                 --socket-timeout 15 --retries 2 --fragment-retries 2 \
                 -f "$FMT" --merge-output-format mp4 --no-playlist \
                 -o "out/%(title)s [%(id)s].%(ext)s" "$URL"
             else
               # صوت مونو 64k: يبقى تحت 50MB حتى ~1.7 ساعة، وواضح للكلام/البودكاست.
-              timeout 90 ./venv/bin/yt-dlp --proxy "$PROXY" --extractor-args "$CLIENT" \
+              timeout 90 ./venv/bin/yt-dlp --proxy "$PROXY" --extractor-args "$CLIENT" $COOKIE_ARG \
                 --socket-timeout 15 --retries 2 --fragment-retries 2 \
                 -f "ba/ba*" -x --audio-format mp3 --audio-quality 64K \
                 --postprocessor-args "ffmpeg:-ac 1" --no-playlist \
@@ -167,16 +186,36 @@ jobs:
             fi
           }
 
+          # Probe whether THIS WARP exit IP is bot-walled by YouTube BEFORE wasting a
+          # full download on it: a fast --simulate extract of a stable video. Clean
+          # → download on it; walled → rotate to a fresh IP and try the next one.
+          PROBE_URL="https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+          ip_is_clean() {
+            ./venv/bin/yt-dlp --proxy "$PROXY" --extractor-args "$CLIENT" $COOKIE_ARG \
+              --simulate --no-warnings -f "ba/b" "$PROBE_URL" >/tmp/probe.log 2>&1 && return 0
+            grep -qiE "confirm you.?re not a bot|Sign in to confirm" /tmp/probe.log && return 1
+            return 1
+          }
+
           ok=0
-          for attempt in 1 2 3; do
-            # Attempt 2: the first try on this IP failed, so rotate to a FRESH WARP
-            # account ONCE (in case YouTube walled this egress IP). We register at
-            # most twice — well under Cloudflare's rate limit.
-            [ "$attempt" = "2" ] && rotate_warp
-            echo "::group::محاولة التنزيل $attempt"
-            if start_warp && dl_once; then ok=1; echo "::endgroup::"; break; fi
+          # Keep rotating WARP exit IPs until one is NOT bot-walled, then download on
+          # it. The clean account is persisted by the actions/cache step above, so a
+          # working IP is REUSED on later runs — and only rotated away from once it
+          # gets walled again. Capped at 4 tries to stay under Cloudflare's wgcf
+          # registration rate limit (rotate_warp keeps the current account if a fresh
+          # registration is refused).
+          for attempt in 1 2 3 4; do
+            echo "::group::محاولة $attempt"
+            if ! start_warp; then echo "::endgroup::"; [ "$attempt" != "4" ] && rotate_warp; continue; fi
+            if ip_is_clean; then
+              echo "✅ عنوان WARP نظيف — جاري التنزيل"
+              if dl_once; then ok=1; echo "::endgroup::"; break; fi
+              echo "⚠️ التنزيل فشل رغم أن العنوان بدا نظيفاً — تدوير"
+            else
+              echo "⛔️ عنوان WARP محظور من يوتيوب — تدوير لعنوان آخر"
+            fi
             echo "::endgroup::"
-            echo "محاولة $attempt فشلت — أعيد"
+            [ "$attempt" != "4" ] && rotate_warp
           done
           echo "--- الملفات ---"; ls -lh out || true
           if [ "$ok" != "1" ] || [ -z "$(ls -A out 2>/dev/null)" ]; then
