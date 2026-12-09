@@ -38,7 +38,7 @@ concurrency:
 jobs:
   download:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -172,13 +172,13 @@ jobs:
           dl_once() {
             if [ "$MODE" = "video" ]; then
               case "$QUALITY" in best|"") FMT="bv*+ba/b" ;; *) FMT="bv*[height<=$QUALITY]+ba/b[height<=$QUALITY]/b" ;; esac
-              timeout 180 ./venv/bin/yt-dlp --proxy "$PROXY" --extractor-args "$CLIENT" $COOKIE_ARG \
+              timeout 600 ./venv/bin/yt-dlp --proxy "$PROXY" --extractor-args "$CLIENT" $COOKIE_ARG \
                 --socket-timeout 15 --retries 2 --fragment-retries 2 \
                 -f "$FMT" --merge-output-format mp4 --no-playlist \
                 -o "out/%(title)s [%(id)s].%(ext)s" "$URL"
             else
               # صوت مونو 64k: يبقى تحت 50MB حتى ~1.7 ساعة، وواضح للكلام/البودكاست.
-              timeout 90 ./venv/bin/yt-dlp --proxy "$PROXY" --extractor-args "$CLIENT" $COOKIE_ARG \
+              timeout 300 ./venv/bin/yt-dlp --proxy "$PROXY" --extractor-args "$CLIENT" $COOKIE_ARG \
                 --socket-timeout 15 --retries 2 --fragment-retries 2 \
                 -f "ba/ba*" -x --audio-format mp3 --audio-quality 64K \
                 --postprocessor-args "ffmpeg:-ac 1" --no-playlist \
@@ -192,7 +192,7 @@ jobs:
           PROBE_URL="https://www.youtube.com/watch?v=dQw4w9WgXcQ"
           ip_is_clean() {
             ./venv/bin/yt-dlp --proxy "$PROXY" --extractor-args "$CLIENT" $COOKIE_ARG \
-              --simulate --no-warnings -f "ba/b" "$PROBE_URL" >/tmp/probe.log 2>&1 && return 0
+              --simulate --no-warnings --socket-timeout 8 --retries 1 -f "ba/b" "$PROBE_URL" >/tmp/probe.log 2>&1 && return 0
             grep -qiE "confirm you.?re not a bot|Sign in to confirm" /tmp/probe.log && return 1
             return 1
           }
