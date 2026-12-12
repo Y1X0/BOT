@@ -82,3 +82,51 @@ export function ffmpegToMp3(input: string, output: string): Promise<boolean> {
     p.on('close', (code) => resolve(code === 0));
   });
 }
+
+/** Media duration in seconds via ffprobe (null if it can't be determined). */
+function probeDurationSec(input: string): Promise<number | null> {
+  return new Promise((resolve) => {
+    const p = spawn(
+      'ffprobe',
+      ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', input],
+      { stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    let out = '';
+    p.stdout.on('data', (d) => (out += String(d)));
+    p.on('error', () => resolve(null));
+    p.on('close', () => {
+      const n = parseFloat(out.trim());
+      resolve(Number.isFinite(n) && n > 0 ? n : null);
+    });
+  });
+}
+
+/**
+ * Make an audio file fit under `limitBytes` (Telegram's 50MB bot cap) by
+ * re-encoding it to a lower mono CBR bitrate chosen from its duration. Returns a
+ * path that fits — the original when it's already small enough, or a new
+ * re-encoded file — or null if it still can't fit (e.g. duration unknown, or so
+ * long that even 24 kbps exceeds the limit: ~4.8h). A long lecture that used to
+ * be rejected now arrives as a smaller MP3 instead of silence.
+ */
+export async function shrinkAudioToLimit(input: string, limitBytes: number): Promise<string | null> {
+  const size = await stat(input).then((s) => s.size).catch(() => 0);
+  if (size > 0 && size <= limitBytes) return input;
+  const dur = await probeDurationSec(input);
+  if (!dur) return null;
+  const target = Math.max(24, Math.min(128, Math.floor((limitBytes * 0.9 * 8) / 1000 / dur)));
+  const output = `${input.replace(/\.[^.]+$/, '')}.fit${target}k.mp3`;
+  const ok = await new Promise<boolean>((resolve) => {
+    const p = spawn(
+      'ffmpeg',
+      ['-y', '-i', input, '-vn', '-ac', '1', '-c:a', 'libmp3lame', '-b:a', `${target}k`, output],
+      { stdio: 'ignore' },
+    );
+    p.on('error', () => resolve(false));
+    p.on('close', (code) => resolve(code === 0));
+  });
+  if (!ok) return null;
+  const newSize = await stat(output).then((s) => s.size).catch(() => 0);
+  log.info({ from: size, to: newSize, target }, 'shrank audio to fit Telegram limit');
+  return newSize > 0 && newSize <= limitBytes ? output : null;
+}

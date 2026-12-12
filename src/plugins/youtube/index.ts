@@ -9,6 +9,7 @@ import type { SearchItem, YtError } from '../../services/youtube/ytdlp';
 import { resolveSearch, resolveDownload } from '../../services/youtube/resolver';
 import { youtubeQueue } from '../../services/youtube/queue';
 import { youtubeConfig, setConfig, TELEGRAM_SEND_LIMIT, type YoutubeConfig } from '../../services/youtube/config';
+import { shrinkAudioToLimit } from '../../services/youtube/media';
 import { getCachedAudio, cacheAudio, bumpCacheHit, dropCachedAudio } from '../../services/youtube/cache';
 import { githubDlEnabled, dispatchGithubDownload } from '../../services/githubDl';
 import { MUSIC_LOCKED } from '../soundcloud';
@@ -369,17 +370,26 @@ async function deliverItem(
         return;
       }
       try {
+        let sendPath = result.filePath;
         const { size } = await stat(result.filePath);
         if (size > TELEGRAM_SEND_LIMIT) {
+          // Too big for Telegram's 50MB bot cap (a long lecture at full bitrate).
+          // Re-compress to a lower bitrate that fits instead of rejecting it.
           if (statusId)
-            await telegram
-              .editMessageText(chatId, statusId, undefined, `❌ حجم الملف ${(size / 1024 / 1024).toFixed(1)}MB أكبر من حد تيليجرام (50MB).`)
-              .catch(() => undefined);
-          return;
+            await telegram.editMessageText(chatId, statusId, undefined, `🗜️ المقطع طويل — جاري ضغط الصوت ليناسب تيليجرام…`).catch(() => undefined);
+          const fit = await shrinkAudioToLimit(result.filePath, TELEGRAM_SEND_LIMIT);
+          if (!fit) {
+            if (statusId)
+              await telegram
+                .editMessageText(chatId, statusId, undefined, `❌ المقطع طويل جداً ولا يصغر تحت 50MB. جرّب مقطعاً أقصر.`)
+                .catch(() => undefined);
+            return;
+          }
+          sendPath = fit;
         }
         const sent = await telegram.sendAudio(
           chatId,
-          Input.fromLocalFile(result.filePath),
+          Input.fromLocalFile(sendPath),
           (await audioExtra(item.videoId, result.title, item.duration)) as Parameters<typeof telegram.sendAudio>[2],
         );
         const fileId = (sent as { audio?: { file_id?: string } }).audio?.file_id;

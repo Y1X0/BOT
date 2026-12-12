@@ -10,6 +10,7 @@ import { githubDlEnabled, dispatchGithubDownload } from '../../services/githubDl
 import { youtubeQueue } from '../../services/youtube/queue';
 import { youtubeConfig } from '../../services/youtube/config';
 import { TELEGRAM_SEND_LIMIT } from '../../services/youtube/config';
+import { shrinkAudioToLimit } from '../../services/youtube/media';
 import { createLogger } from '../../core/logger';
 
 const log = createLogger('plugin:downloader');
@@ -145,9 +146,18 @@ async function runDownload(telegram: Telegram, chatId: number, url: string, mode
         return;
       }
       try {
+        let sendPath = result.filePath;
         const { size } = await stat(result.filePath);
-        if (size > TELEGRAM_SEND_LIMIT) return void (await editStatus(ERRORS.toolarge));
-        const file = Input.fromLocalFile(result.filePath);
+        if (size > TELEGRAM_SEND_LIMIT) {
+          // Audio can be re-compressed to fit Telegram's 50MB bot cap; video can't
+          // reliably, so it still reports too-large.
+          if (mode !== 'audio') return void (await editStatus(ERRORS.toolarge));
+          await editStatus('🗜️ المقطع طويل — جاري ضغط الصوت ليناسب تيليجرام…');
+          const fit = await shrinkAudioToLimit(result.filePath, TELEGRAM_SEND_LIMIT);
+          if (!fit) return void (await editStatus(ERRORS.toolarge));
+          sendPath = fit;
+        }
+        const file = Input.fromLocalFile(sendPath);
         if (mode === 'audio') {
           await telegram.sendAudio(chatId, file, { title: result.title, caption: `🎵 ${result.title}` });
         } else if (result.isVideo) {
