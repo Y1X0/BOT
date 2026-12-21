@@ -36,6 +36,10 @@ const ALIASES: Alias[] = [
   { command: 'story', triggers: ['ستوري', 'نزل ستوري', 'حفظ ستوري', 'حمل ستوري', 'story'] },
   { command: 'bio', triggers: ['بايو', 'البايو', 'نبذه', 'bio'] },
   { command: 'rules', triggers: ['القوانين', 'قوانين', 'الشروط'] },
+  {
+    command: 'deleteaccount',
+    triggers: ['حذف حسابي', 'احذف حسابي', 'بدي احذف حسابي', 'كيف احذف حسابي', 'حذف الحساب', 'حذف حساب', 'delete account'],
+  },
   { command: 'help', triggers: ['مساعده', 'المساعده'] },
   { command: 'menu', triggers: ['القائمه', 'قائمه', 'الاوامر', 'اوامر', 'المنيو', 'الاقسام'] },
   { command: 'find', triggers: ['بحث', 'ابحث', 'دور على'] },

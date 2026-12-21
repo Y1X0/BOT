@@ -42,6 +42,7 @@ import { netdiagPlugin } from './netdiag';
 import { udpLabPlugin } from './udplab';
 import { callInspectPlugin } from './callinspect';
 import { sessionGenPlugin } from './sessiongen';
+import { accountDeletePlugin } from './accountdelete';
 import { vcwatchPlugin } from './vcwatch';
 import { voiceChatPlugin } from './voicechat';
 import { musicPlugin } from './music';
@@ -169,6 +170,7 @@ allPlugins.push(
   udpLabPlugin, // owner educational UDP lab (/udp_lab, real STUN + loopback sim)
   callInspectPlugin, // owner /call_inspect — group-call state + assistant media endpoint
   sessionGenPlugin, // owner /gensession — phone-based SESSION_STRING generator (via streamer)
+  accountDeletePlugin, // /deleteaccount — safe official account-deletion guidance (no code collection)
   vcwatchPlugin, // owner /vcwatch — names suspicious accounts inside a live call (detection only)
   courseDlPlugin, // «نزّل <رابط يوتيوب>» → big-file download via assistant (before downloader)
   downloaderPlugin, // passive: auto-download known video links, calls next()
