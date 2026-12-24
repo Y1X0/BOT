@@ -32,6 +32,44 @@ import {
 const NEED_TARGET =
   '🎯 حدّد الشخص: <b>ردّ على رسالته</b>، أو اكتب الأمر و<b>منشن</b> اسمه (مثال: <code>كتم @اسم</code>)، أو ضع الآيدي.';
 
+const NEED_CHANNEL =
+  '🎯 حدّد القناة: <b>ردّ على رسالة القناة</b> داخل الجروب، أو اكتب الأمر و<b>يوزر القناة</b> (مثال: <code>حظر قناة @channel</code>) أو آيديها.';
+
+/** Resolve the CHANNEL (sender chat) a ban/unban-channel command targets:
+ *  by replying to a message the channel posted, or by a @username / id argument. */
+async function resolveTargetChannel(
+  ctx: BotContext,
+): Promise<{ id: number; title?: string; username?: string } | null> {
+  const msg = ctx.message as { reply_to_message?: { sender_chat?: { id: number; type: string; title?: string; username?: string } }; text?: string } | undefined;
+  const sc = msg?.reply_to_message?.sender_chat;
+  if (sc?.id) return { id: sc.id, title: sc.title, username: sc.username };
+
+  const arg = msg?.text?.split(/\s+/).slice(1)[0]?.trim();
+  if (arg) {
+    let ref: string | number = arg;
+    if (/^-?\d+$/.test(arg)) ref = Number(arg);
+    else if (!arg.startsWith('@')) ref = '@' + arg;
+    try {
+      const chat = (await ctx.telegram.getChat(ref as string | number)) as {
+        id: number;
+        title?: string;
+        username?: string;
+      };
+      if (chat?.id) return { id: chat.id, title: chat.title, username: chat.username };
+    } catch {
+      /* unresolvable — fall through to null */
+    }
+  }
+  return null;
+}
+
+/** Human label for a channel in reply messages. */
+function channelLabel(c: { id: number; title?: string; username?: string }): string {
+  if (c.username) return `@${c.username}`;
+  if (c.title) return `«${c.title}»`;
+  return `<code>${c.id}</code>`;
+}
+
 export const moderationPlugin: Plugin = {
   name: 'moderation',
   description: 'Warnings, mute/kick/ban, word filters, promote',
@@ -48,6 +86,8 @@ export const moderationPlugin: Plugin = {
     { command: 'ban', description: '🚫 حظر عضو (بالرد أو منشن)', staffOnly: true },
     { command: 'tban', description: '⏳ حظر مؤقت: حظر 2h (بالرد/منشن)', staffOnly: true },
     { command: 'unban', description: '✅ إلغاء حظر (بالرد أو منشن)', staffOnly: true },
+    { command: 'banchannel', description: '📢🚫 حظر قناة من النشر بالجروب (بالرد على رسالتها أو يوزرها)', staffOnly: true },
+    { command: 'unbanchannel', description: '📢✅ إلغاء حظر قناة (بالرد أو يوزرها)', staffOnly: true },
     { command: 'promote', description: '⬆️ ترقية عضو لمشرف (بالرد)', staffOnly: true },
     { command: 'demote', description: '⬇️ تنزيل مشرف (بالرد)', staffOnly: true },
     { command: 'restrict', description: '🔗 تقييد كامل (بالرد أو منشن)', staffOnly: true },
@@ -110,6 +150,38 @@ export const moderationPlugin: Plugin = {
     bot.command('kick', requireRole('admin'), moderationAction('kick'));
     bot.command('ban', requireRole('admin'), moderationAction('ban'));
     bot.command('unban', requireRole('admin'), moderationAction('unban'));
+
+    // 📢🚫 Ban a CHANNEL (sender chat) from posting in the group. A channel posts
+    // in a group as a "sender chat", so this uses banChatSenderChat, not
+    // banChatMember. Target it by replying to the channel's message, or by passing
+    // its @username / id.
+    bot.command('banchannel', requireRole('admin'), async (ctx) => {
+      if (!ctx.chat || !ctx.from) return;
+      const target = await resolveTargetChannel(ctx);
+      if (!target) return void ctx.reply(NEED_CHANNEL);
+      if (target.id === ctx.chat.id)
+        return void ctx.reply('⛔️ هاي رسالة من «مشرف مجهول» أو الجروب نفسه، مش قناة خارجية — ما بتنحظر هيك.');
+      const ok = await ctx.telegram
+        .banChatSenderChat(ctx.chat.id, target.id)
+        .then(() => true)
+        .catch(() => false);
+      if (!ok) return void ctx.reply(await botFailureReason(ctx));
+      await logAction(ctx.chat.id, 'ban_channel', ctx.from.id, target.id);
+      await ctx.reply(`🚫 تم حظر القناة ${channelLabel(target)} — ما عادت تقدر ترسل بالجروب.`);
+    });
+
+    bot.command('unbanchannel', requireRole('admin'), async (ctx) => {
+      if (!ctx.chat || !ctx.from) return;
+      const target = await resolveTargetChannel(ctx);
+      if (!target) return void ctx.reply(NEED_CHANNEL);
+      const ok = await ctx.telegram
+        .unbanChatSenderChat(ctx.chat.id, target.id)
+        .then(() => true)
+        .catch(() => false);
+      if (!ok) return void ctx.reply(await botFailureReason(ctx));
+      await logAction(ctx.chat.id, 'unban_channel', ctx.from.id, target.id);
+      await ctx.reply(`✅ تم إلغاء حظر القناة ${channelLabel(target)}.`);
+    });
 
     // ⏳ Timed mute: /tmute 30m (reply). Auto-unmutes when the duration elapses.
     bot.command('tmute', requireRole('admin'), async (ctx) => {

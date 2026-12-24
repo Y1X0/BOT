@@ -148,6 +148,8 @@ const ALIASES: Alias[] = [
   { command: 'clearrestricted', triggers: ['مسح المقيدين', 'فك كل القيود', 'رفع كل القيود', 'فك كل التقييد', 'فك المقيدين'] },
   { command: 'ban', triggers: ['حظر', 'احظر', 'حظره'] },
   { command: 'unban', triggers: ['الغاء حظر', 'فك حظر', 'رفع حظر', 'الغاء الحظر'] },
+  { command: 'banchannel', triggers: ['حظر قناه', 'احظر قناه', 'حظر القناه', 'حظر الصفحه'] },
+  { command: 'unbanchannel', triggers: ['فك حظر قناه', 'الغاء حظر قناه', 'رفع حظر قناه', 'فك حظر القناه'] },
   { command: 'kick', triggers: ['طرد', 'اطرد', 'طرده'] },
   // NB: «منع السب / فتح سب / منع روابط …» are handled by the unified quick-toggle
   // in the protection plugin — NOT aliased here (that would route to the old
