@@ -25,6 +25,8 @@ const GUARD_ON = {
   badwordsEnabled: true,
   antiRaidEnabled: true,
   cleanServiceEnabled: true,
+  deleteEditedEnabled: true,
+  lockLongText: true,
 } as const;
 // Turn off the strict extras but keep baseline anti-spam/flood/filters on.
 const GUARD_OFF = {
@@ -33,6 +35,8 @@ const GUARD_OFF = {
   badwordsEnabled: false,
   antiRaidEnabled: false,
   cleanServiceEnabled: false,
+  deleteEditedEnabled: false,
+  lockLongText: false,
 } as const;
 
 const raidStates = new Map<number, RaidState>();
@@ -139,14 +143,14 @@ export const protectionPlugin: Plugin = {
       if (!on && !off) {
         return void ctx.reply(
           '🛡 وضع الحارس يفعّل كل الحمايات دفعة واحدة:\n' +
-            'مكافحة السبام والتكرار، منع الروابط والتوجيه، فلتر الكلمات، منع السب، مكافحة الغارات، وتنظيف رسائل الخدمة.\n\n' +
+            'مكافحة السبام والتكرار، منع الروابط والتوجيه، فلتر الكلمات، منع السب، مكافحة الغارات، تنظيف رسائل الخدمة، حذف الرسائل المعدّلة، وحذف الكليشات الطويلة.\n\n' +
             'استخدم: /guard on   أو   /guard off',
         );
       }
       await prisma.chatSettings.update({ where: { chatId: BigInt(ctx.chat.id) }, data: on ? GUARD_ON : GUARD_OFF });
       await ctx.reply(
         on
-          ? '🛡 تم تفعيل وضع الحارس — الجروب محمي بالكامل الآن:\n✅ سبام · ✅ تكرار · ✅ روابط · ✅ توجيه · ✅ كلمات ممنوعة · ✅ منع سب · ✅ غارات · ✅ تنظيف'
+          ? '🛡 تم تفعيل وضع الحارس — الجروب محمي بالكامل الآن:\n✅ سبام · ✅ تكرار · ✅ روابط · ✅ توجيه · ✅ كلمات ممنوعة · ✅ منع سب · ✅ غارات · ✅ تنظيف · ✅ حذف التعديل · ✅ حذف الكليشات'
           : '🛡 تم إيقاف الحمايات الإضافية لوضع الحارس (تبقى مكافحة السبام الأساسية).',
       );
     });
