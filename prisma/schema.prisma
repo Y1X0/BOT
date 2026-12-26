@@ -61,6 +61,15 @@ model ChatSettings {
   maxWarnings         Int      @default(3)
   warnAction          String   @default("mute") // mute | kick | ban
 
+  // Edit-guard: delete any message a non-staff member edits (a common trick:
+  // post something benign, then edit it to porn/spam/links after it's been seen).
+  deleteEditedEnabled Boolean  @default(false)
+  // Long-text / copypasta guard: delete messages whose text exceeds maxTextLen.
+  lockLongText        Boolean  @default(false)
+  maxTextLen          Int      @default(1200) // characters
+  // NSFW image guard: auto-delete pornographic images/stickers (needs an API key).
+  nsfwGuardEnabled    Boolean  @default(false)
+
   // Fun / engagement
   repliesEnabled      Boolean  @default(true)
   reactionsEnabled    Boolean  @default(true)
@@ -127,6 +136,7 @@ model ChatSettings {
   idCardTemplate      String?
   idCardEntities      String? // JSON of Telegram entities captured with the template
   idCardEnabled       Boolean  @default(true) // whether «ايدي»/«الايدي» works at all
+  idCardPhoto         Boolean  @default(true) // show the user's profile photo on the card (off = never fetch/show it)
   idCardImage         Boolean  @default(true) // render the card as a designed image (else text)
   idCardTheme         String   @default("auto") // color theme: auto | random | <theme id>
 

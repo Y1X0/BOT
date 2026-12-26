@@ -6,6 +6,7 @@ import { addWarning } from '../services/moderation.service';
 import { logAction } from '../services/moderation.service';
 import { deleteMessage, muteUser, applyWarnAction } from '../utils/moderation-actions';
 import { displayName } from '../utils/format';
+import { classifyImage, type NsfwResult } from '../services/nsfw';
 import { createLogger } from '../core/logger';
 
 const log = createLogger('antispam-mw');
@@ -52,12 +53,29 @@ export const antispamMiddleware: MiddlewareFn<BotContext> = async (ctx, next) =>
 
   if (from.is_bot) return next();
 
-  const text = (ctx.message as { text?: string; caption?: string } | undefined)?.text
-    ?? (ctx.message as { caption?: string } | undefined)?.caption;
+  // Handle both fresh messages AND edits: editing is a common evasion (post
+  // something clean, then edit it into porn/spam/a link after it's been seen),
+  // so the text/link/word checks below must see the edited content too.
+  const msg = (ctx.message ?? ctx.editedMessage) as Record<string, unknown> | undefined;
+  const text = (msg as { text?: string; caption?: string } | undefined)?.text
+    ?? (msg as { caption?: string } | undefined)?.caption;
 
   // Exempt members (💎 vip and up) skip all automatic protection — words,
   // flood and links alike.
   if (ctx.state.isExempt) return next();
+
+  // --- EDIT-GUARD: an edit by a non-staff member -----------------------------
+  // When enabled, any edited message is deleted outright and we announce only
+  // WHO edited — never the old or new content. When disabled, we let the edit
+  // fall through so the word/link/nsfw filters below still inspect it.
+  if (ctx.editedMessage) {
+    if ((settings as { deleteEditedEnabled?: boolean }).deleteEditedEnabled) {
+      const ok = await deleteMessage(ctx);
+      await logAction(chat.id, 'edit_delete', ctx.botInfo?.id ?? 0, from.id, 'edited');
+      if (ok) await ctx.reply(`✏️ قام ${displayName(from)} بتعديل رسالته — تم حذفها.`).catch(() => undefined);
+      return; // handled
+    }
+  }
 
   // 0) Profanity/insult filter (opt-in, independent of antispamEnabled).
   if ((settings as { badwordsEnabled?: boolean }).badwordsEnabled && text && containsBadword(text)) {
@@ -95,14 +113,46 @@ export const antispamMiddleware: MiddlewareFn<BotContext> = async (ctx, next) =>
   // 3) Anti-forward.
   if (
     settings.antiForwardEnabled &&
-    (ctx.message as { forward_origin?: unknown } | undefined)?.forward_origin
+    (msg as { forward_origin?: unknown } | undefined)?.forward_origin
   ) {
     await deleteMessage(ctx);
     return;
   }
 
-  // 4) Flood + repeated-message detection.
-  if (settings.floodEnabled) {
+  // 3b) Long-text / copypasta guard: delete walls of pasted text from members.
+  if ((settings as { lockLongText?: boolean }).lockLongText && text) {
+    const max = Math.max(50, (settings as { maxTextLen?: number }).maxTextLen || 1200);
+    if (text.length > max) {
+      await deleteMessage(ctx);
+      await logAction(chat.id, 'longtext_delete', ctx.botInfo?.id ?? 0, from.id, `${text.length} chars`);
+      if (guardWarnOk(chat.id, from.id)) {
+        await ctx.reply(`✂️ تم حذف رسالة طويلة من ${displayName(from)} (أطول من ${max} حرف).`).catch(() => undefined);
+      }
+      return; // handled
+    }
+  }
+
+  // 3c) NSFW image guard: score images/stickers with an external classifier and
+  // delete the explicit ones. Runs in the BACKGROUND (never blocks the pipeline)
+  // and is fail-open — a classifier outage never deletes normal images.
+  if ((settings as { nsfwGuardEnabled?: boolean }).nsfwGuardEnabled && msg) {
+    const fileId = nsfwFileIdOf(msg);
+    if (fileId) {
+      void (async () => {
+        const verdict = await classifyTelegramFile(ctx, fileId);
+        if (verdict?.nsfw) {
+          const ok = await deleteMessage(ctx);
+          await logAction(chat.id, 'nsfw_delete', ctx.botInfo?.id ?? 0, from.id, `score=${verdict.score.toFixed(2)}`);
+          if (ok && guardWarnOk(chat.id, from.id)) {
+            await ctx.reply(`🔞 تم حذف محتوى غير لائق من ${displayName(from)}.`).catch(() => undefined);
+          }
+        }
+      })();
+    }
+  }
+
+  // 4) Flood + repeated-message detection (fresh messages only, never edits).
+  if (settings.floodEnabled && !ctx.editedMessage) {
     const key = `${chat.id}:${from.id}`;
     const now = Date.now();
     const windowMs = settings.floodWindowSec * 1000;
@@ -142,6 +192,63 @@ export const antispamMiddleware: MiddlewareFn<BotContext> = async (ctx, next) =>
 
   return next();
 };
+
+// Throttle guard warnings (long-text / nsfw) so a burst of removals doesn't spam
+// the chat — at most one notice per user per chat every 15s.
+const guardWarnMap = new Map<string, number>();
+function guardWarnOk(chatId: number, userId: number): boolean {
+  const key = `${chatId}:${userId}`;
+  const now = Date.now();
+  if (now - (guardWarnMap.get(key) ?? 0) < WARN_COOLDOWN_MS) return false;
+  guardWarnMap.set(key, now);
+  return true;
+}
+setInterval(() => {
+  const cutoff = Date.now() - 60_000;
+  for (const [k, v] of guardWarnMap) if (v < cutoff) guardWarnMap.delete(k);
+}, 120_000).unref?.();
+
+/** The file_id to send to the NSFW classifier for this message, or null if the
+ *  message carries nothing an image classifier can score. Prefers a lightweight
+ *  raster: a mid-size photo, a static sticker, or a video/animation thumbnail. */
+function nsfwFileIdOf(msg: Record<string, unknown>): string | null {
+  const photo = msg.photo as Array<{ file_id: string }> | undefined;
+  if (photo?.length) return (photo[Math.min(1, photo.length - 1)] ?? photo[photo.length - 1]).file_id;
+
+  const sticker = msg.sticker as
+    | { file_id: string; is_animated?: boolean; is_video?: boolean; thumbnail?: { file_id: string } }
+    | undefined;
+  if (sticker) {
+    if (sticker.is_animated || sticker.is_video) return sticker.thumbnail?.file_id ?? null;
+    return sticker.file_id; // static webp
+  }
+
+  for (const k of ['animation', 'video', 'video_note'] as const) {
+    const m = msg[k] as { thumbnail?: { file_id: string } } | undefined;
+    if (m) return m.thumbnail?.file_id ?? null;
+  }
+
+  const doc = msg.document as { mime_type?: string; file_id?: string; thumbnail?: { file_id: string } } | undefined;
+  if (doc) {
+    if (doc.mime_type?.startsWith('image/')) return doc.file_id ?? null;
+    return doc.thumbnail?.file_id ?? null;
+  }
+  return null;
+}
+
+/** Download a Telegram file and classify it. Fail-open (null on any error). */
+async function classifyTelegramFile(ctx: BotContext, fileId: string): Promise<NsfwResult | null> {
+  try {
+    const link = await ctx.telegram.getFileLink(fileId);
+    const res = await fetch(link.toString(), { signal: AbortSignal.timeout(6000) });
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length || buf.length > 5_000_000) return null; // skip empty / very large files
+    return await classifyImage(buf, res.headers.get('content-type') ?? 'image/jpeg');
+  } catch {
+    return null;
+  }
+}
 
 /** Add a warning and escalate if the configured limit is exceeded. */
 async function handleWarn(

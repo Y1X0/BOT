@@ -467,8 +467,14 @@ async function sendUserInfo(ctx: BotContext, target: TargetUser): Promise<void> 
   // usually already loaded on ctx.state (no round-trip).
   const settings = ctx.chat ? ctx.state.settings ?? (await getSettings(ctx.chat.id).catch(() => null)) : null;
   const wantImage = !target.is_bot && (settings ? settings.idCardImage !== false : true);
+  // Profile-photo lock («قفل صور الايدي»): never fetch or show the member's
+  // avatar on the card — the defence against someone setting an explicit avatar
+  // and having the bot broadcast it every time their «ايدي» is shown.
+  const showPhoto = !target.is_bot && ((settings as { idCardPhoto?: boolean } | null)?.idCardPhoto !== false);
   const cacheChatId = ctx.chat?.id ?? target.id;
-  const cacheable = wantImage && (settings?.idCardTheme || 'auto') !== 'random';
+  // When photos are locked, bypass the file_id cache so a previously-rendered
+  // card that still carries an avatar is never resent.
+  const cacheable = wantImage && showPhoto && (settings?.idCardTheme || 'auto') !== 'random';
 
   // FAST PATH: resend the recently-rendered card by file_id. This runs BEFORE
   // any stats/photo lookups, so a repeat «ايدي» is a single Telegram call —
@@ -489,10 +495,12 @@ async function sendUserInfo(ctx: BotContext, target: TargetUser): Promise<void> 
   const [member, custom, photos] = await Promise.all([
     ctx.chat ? getMember(ctx.chat.id, target.id).catch(() => null) : Promise.resolve(null),
     !target.is_bot && ctx.chat ? getChatRole(ctx.chat.id, target.id).catch(() => null) : Promise.resolve(null),
-    ctx.telegram.getUserProfilePhotos(target.id, 0, 1).catch((err) => {
-      log.debug({ err, userId: target.id }, 'getUserProfilePhotos failed');
-      return null;
-    }),
+    showPhoto
+      ? ctx.telegram.getUserProfilePhotos(target.id, 0, 1).catch((err) => {
+          log.debug({ err, userId: target.id }, 'getUserProfilePhotos failed');
+          return null;
+        })
+      : Promise.resolve(null),
   ]);
 
   // The person's REAL group role: Telegram admin/creator + any in-bot rank

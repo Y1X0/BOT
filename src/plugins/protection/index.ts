@@ -199,6 +199,26 @@ export const protectionPlugin: Plugin = {
       await setBoolean(ctx.chat.id, target!.key, enable).catch(() => undefined);
       await ctx.reply(`${enable ? '🛡 تم تفعيل' : '⚠️ تم إيقاف'} <b>${target!.name}</b>.`);
     });
+
+    // --- ID-card photo lock (multi-word, the single-token quick-toggle can't
+    // catch it): «قفل صور الايدي» hides the member's avatar on the «ايدي» card —
+    // the defence against someone setting an explicit avatar the bot would echo.
+    bot.hears(
+      /^(قفل|اقفل|أقفل|منع|امنع|تعطيل|عطل|عطّل|فتح|افتح|تفعيل|فعل|فعّل|سماح|رفع|الغاء|إلغاء|اظهار|اخفاء)\s+(صور|صوره|صورة|افتار|الافتار)\s+(الايدي|الآيدي|الايديات|البطاقه|البطاقة)$/,
+      async (ctx, next) => {
+        if (!ctx.chat || (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup')) return next();
+        if (!ctx.state.isStaff) return next();
+        const verb = ctx.match[1];
+        const unlock = ['فتح', 'افتح', 'تفعيل', 'فعل', 'فعّل', 'سماح', 'رفع', 'الغاء', 'إلغاء', 'اظهار'].includes(verb);
+        // Lock → hide the photo (idCardPhoto=false); unlock → show it (true).
+        await setBoolean(ctx.chat.id, 'idCardPhoto', unlock).catch(() => undefined);
+        await ctx.reply(
+          unlock
+            ? '🖼 تم <b>فتح صور بطاقة الآيدي</b> — يظهر أفتار العضو على البطاقة.'
+            : '🔒 تم <b>قفل صور بطاقة الآيدي</b> — ما عاد يظهر أفتار الأعضاء على البطاقة.',
+        );
+      },
+    );
   },
 };
 
@@ -226,6 +246,23 @@ const QUICK_TARGETS: Record<string, { key: ToggleableSetting; name: string }> = 
   الكلمات: { key: 'filtersEnabled', name: 'فلتر الكلمات' },
   غارات: { key: 'antiRaidEnabled', name: 'مكافحة الغارات' },
   الغارات: { key: 'antiRaidEnabled', name: 'مكافحة الغارات' },
+  تعديل: { key: 'deleteEditedEnabled', name: 'حذف الرسائل المعدّلة' },
+  التعديل: { key: 'deleteEditedEnabled', name: 'حذف الرسائل المعدّلة' },
+  التعديلات: { key: 'deleteEditedEnabled', name: 'حذف الرسائل المعدّلة' },
+  كليشه: { key: 'lockLongText', name: 'حذف الرسائل الطويلة' },
+  كليشات: { key: 'lockLongText', name: 'حذف الرسائل الطويلة' },
+  الكليشات: { key: 'lockLongText', name: 'حذف الرسائل الطويلة' },
+  الطويل: { key: 'lockLongText', name: 'حذف الرسائل الطويلة' },
+  الطويله: { key: 'lockLongText', name: 'حذف الرسائل الطويلة' },
+  الطويلة: { key: 'lockLongText', name: 'حذف الرسائل الطويلة' },
+  اباحي: { key: 'nsfwGuardEnabled', name: 'حذف المحتوى الإباحي' },
+  الاباحي: { key: 'nsfwGuardEnabled', name: 'حذف المحتوى الإباحي' },
+  الإباحي: { key: 'nsfwGuardEnabled', name: 'حذف المحتوى الإباحي' },
+  اباحيه: { key: 'nsfwGuardEnabled', name: 'حذف المحتوى الإباحي' },
+  الاباحيه: { key: 'nsfwGuardEnabled', name: 'حذف المحتوى الإباحي' },
+  الإباحية: { key: 'nsfwGuardEnabled', name: 'حذف المحتوى الإباحي' },
+  بورن: { key: 'nsfwGuardEnabled', name: 'حذف المحتوى الإباحي' },
+  سكس: { key: 'nsfwGuardEnabled', name: 'حذف المحتوى الإباحي' },
   ايدي: { key: 'idCardEnabled', name: 'بطاقة الآيدي' },
   الايدي: { key: 'idCardEnabled', name: 'بطاقة الآيدي' },
   الايديات: { key: 'idCardEnabled', name: 'بطاقة الآيدي' },

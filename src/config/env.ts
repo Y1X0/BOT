@@ -259,6 +259,19 @@ const envSchema = z.object({
   // account's GPU quota and served reliably. Optional on CPU-basic/local.
   VOICE_ENGINE_HF_TOKEN: z.string().optional(),
 
+  // NSFW image guard: when «منع الاباحي» is on for a group, images/stickers are
+  // scored by an external classifier and deleted if pornographic. Needs a key:
+  // NSFW_API_KEY (or it falls back to VOICE_ENGINE_HF_TOKEN). Default endpoint is
+  // the Hugging Face inference API for Falconsai/nsfw_image_detection. With no
+  // key the guard is a safe no-op (nothing is ever deleted). Fail-open: any
+  // classifier error lets the image through — it never deletes on uncertainty.
+  NSFW_API_URL: z
+    .string()
+    .default('https://api-inference.huggingface.co/models/Falconsai/nsfw_image_detection'),
+  NSFW_API_KEY: z.string().optional(),
+  NSFW_THRESHOLD: z.coerce.number().default(0.85), // min "nsfw" score (0..1) to delete
+  NSFW_TIMEOUT_SEC: z.coerce.number().default(6),
+
   // Fun Image Editor (needs an image-generation API key to actually run)
   IMAGE_AI_ENABLED: z
     .string()
