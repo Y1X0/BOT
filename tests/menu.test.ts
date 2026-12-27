@@ -16,12 +16,14 @@ describe('menu structure', () => {
     }
   });
 
-  it('every item has an Arabic trigger, command, and description', () => {
+  it('every item has an Arabic trigger and description; cmd (when present) is a valid slash command', () => {
     for (const c of MENU) {
       for (const it of c.items) {
         expect(it.ar.trim()).toBeTruthy();
-        expect(it.cmd).toMatch(/^[a-z0-9]+$/i);
         expect(it.desc.trim()).toBeTruthy();
+        // Phrase-only toggles (e.g. «منع التعديل») have no slash command; when a
+        // command IS given it must be a clean slash-command token.
+        if (it.cmd !== undefined) expect(it.cmd).toMatch(/^[a-z0-9]+$/i);
       }
     }
   });

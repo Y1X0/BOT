@@ -113,11 +113,11 @@ function buildCommandList(mode: 'general' | 'admin', descOf: (c: string) => stri
   for (const c of MENU_COMMANDS) add(c);
   if (mode === 'admin') {
     const adminCat = MENU.find((c) => c.key === 'admin');
-    adminCat?.items.forEach((it) => add(it.cmd, it.desc)); // admin cmds first so they fit
+    adminCat?.items.forEach((it) => it.cmd && add(it.cmd, it.desc)); // admin cmds first so they fit
   }
   for (const cat of MENU) {
     if (cat.key === 'admin') continue; // handled above / excluded for general
-    cat.items.forEach((it) => add(it.cmd, it.desc));
+    cat.items.forEach((it) => it.cmd && add(it.cmd, it.desc)); // skip phrase-only toggles (no slash)
   }
   return out;
 }

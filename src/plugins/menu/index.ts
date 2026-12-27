@@ -26,7 +26,10 @@ function categoryText(c: MenuCategory): string {
   const lines = c.items
     .map((it) => {
       const usage = it.usage ? `\n   <i>↳ ${esc(it.usage)}</i>` : '';
-      return `• <b>${esc(it.ar)}</b>  <code>/${it.cmd}</code>\n   ${esc(it.desc)}${usage}`;
+      // Phrase-only toggles have no slash command: the Arabic word IS what you
+      // type, so show it as a code chip instead of a /command.
+      const trigger = it.cmd ? `<code>/${it.cmd}</code>` : `<code>${esc(it.ar)}</code>`;
+      return `• <b>${esc(it.ar)}</b>  ${trigger}\n   ${esc(it.desc)}${usage}`;
     })
     .join('\n');
   const intro = c.intro ? `\n💡 <i>${esc(c.intro)}</i>\n` : '';

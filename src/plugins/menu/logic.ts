@@ -23,7 +23,7 @@ export function searchMenu(query: string, limit = 12): SearchHit[] {
   const hits: SearchHit[] = [];
   for (const cat of MENU) {
     for (const item of cat.items) {
-      const hay = normalize(`${item.ar} ${item.cmd} ${item.desc}`);
+      const hay = normalize(`${item.ar} ${item.cmd ?? ''} ${item.desc}`);
       if (hay.includes(q)) hits.push({ category: cat.title, item });
       if (hits.length >= limit) return hits;
     }
@@ -39,8 +39,13 @@ export const CATEGORY_COLORS: Record<string, string> = {
   social: '🟣',
   islamic: '🟩',
   tools: '🔵',
+  download: '🟠',
+  stickers: '🩵',
   media: '🟠',
   events: '🩷',
   info: '⚪',
   admin: '⚫',
+  protection: '🟤',
+  voice: '🎧',
+  owner: '👑',
 };
