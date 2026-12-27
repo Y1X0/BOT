@@ -19,7 +19,16 @@ const log = createLogger('voiceclone:engine');
  * a time) to avoid piling work onto the single free Space.
  */
 
-export type EngineError = 'disabled' | 'unconfigured' | 'timeout' | 'http' | 'empty' | 'network';
+export type EngineError = 'disabled' | 'unconfigured' | 'timeout' | 'http' | 'empty' | 'network' | 'gpu';
+
+/**
+ * A transient ZeroGPU failure: the free GPU allocation crashed or timed out
+ * (common on the free tier — a cold worker, an aborted GPU task, or a brief
+ * quota hiccup). These usually succeed on a second try, so we retry once.
+ */
+function isTransientGpuError(detail: string | undefined): boolean {
+  return /zerogpu|gpu task|gpu worker|worker error|runtimeerror|cuda|out of memory|503|aborted|no gpu/i.test(detail || '');
+}
 export interface EngineResult {
   ogg: Buffer;
   format: string;
@@ -132,7 +141,9 @@ export function synthesizeVoice(opts: SynthOptions): Promise<EngineResult | { er
   if (!env.VOICECLONE_ENABLED) return Promise.resolve({ error: 'disabled' as const });
   if (!env.VOICE_ENGINE_URL || !env.VOICE_ENGINE_SECRET) return Promise.resolve({ error: 'unconfigured' as const });
 
-  return enqueue(async () => {
+  // One network round-trip to the Space. Returns a result or a typed error;
+  // never throws. Retried by the caller on a transient GPU error.
+  const attempt = async (): Promise<EngineResult | { error: EngineError; detail?: string }> => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), env.VOICE_ENGINE_TIMEOUT_SEC * 1000);
     try {
@@ -163,8 +174,16 @@ export function synthesizeVoice(opts: SynthOptions): Promise<EngineResult | { er
 
       const parsed = parseGradioSSE(raw);
       if (parsed.error || !parsed.data) {
-        log.warn({ detail: parsed.error }, 'engine returned an error event');
-        return { error: 'http' as const, detail: (parsed.error || 'no data').slice(0, 180) };
+        const detail = (parsed.error || 'no data').slice(0, 180);
+        // A ZeroGPU crash is reported as a Gradio "error" event, not an HTTP
+        // failure — classify it so the caller can retry and the user gets a
+        // GPU-specific message instead of a vague "engine error".
+        if (isTransientGpuError(detail)) {
+          log.warn({ detail }, 'engine ZeroGPU worker error');
+          return { error: 'gpu' as const, detail };
+        }
+        log.warn({ detail }, 'engine returned an error event');
+        return { error: 'http' as const, detail };
       }
 
       let inner: { audio_b64?: string; format?: string; seconds?: number };
@@ -185,5 +204,20 @@ export function synthesizeVoice(opts: SynthOptions): Promise<EngineResult | { er
     } finally {
       clearTimeout(timer);
     }
+  };
+
+  return enqueue(async () => {
+    let res = await attempt();
+    // Retry once on a transient ZeroGPU failure — the free GPU often fails to
+    // allocate on the first call and succeeds on a warm retry a moment later.
+    if ('error' in res && res.error === 'gpu') {
+      log.info('retrying after transient ZeroGPU error');
+      await new Promise((r) => setTimeout(r, 4000));
+      const retry = await attempt();
+      // Keep the retry result unless it's a worse/unrelated error — on a second
+      // GPU failure we still surface the clear GPU message.
+      if (!('error' in retry) || retry.error !== 'network') res = retry;
+    }
+    return res;
   });
 }
