@@ -14,6 +14,7 @@ import { adminPlugin } from './admin';
 import { moderationPlugin } from './moderation';
 import { protectionPlugin } from './protection';
 import { locksPlugin } from './locks';
+import { permissionsPlugin } from './permissions';
 import { welcomePlugin } from './welcome';
 import { engagementPlugin } from './engagement';
 import { gamesPlugin } from './games';
@@ -113,6 +114,7 @@ allPlugins.push(
   botRolesPlugin, // custom in-bot ranks (admin/moderator/vip)
   protectionPlugin, // anti-raid: must run before welcome on new_chat_members
   locksPlugin, // content locks: delete locked media from non-staff
+  permissionsPlugin, // «صلاحيات» live button panel for all protections + locks
   botOnboardPlugin, // greets the group when the BOT itself is added/promoted
   welcomePlugin,
   voiceChatPlugin,
